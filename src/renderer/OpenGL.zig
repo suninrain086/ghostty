@@ -47,13 +47,32 @@ blending: configpkg.Config.AlphaBlending,
 /// The shared render device.
 device: *const Device,
 
-egl_context: *gl.egl.Context,
+egl_context: if (Device.is_windows) void else *gl.egl.Context,
+
+/// The WGL context (Windows only).
+wgl_context: if (Device.is_windows) Device.wgl_impl.Context else void,
 
 pub fn init(
     alloc: Allocator,
     device: *const Device,
     opts: rendererpkg.Options,
 ) !OpenGL {
+    if (comptime Device.is_windows) {
+        const ctx = try device.wgl.createContext(MIN_VERSION_MAJOR, MIN_VERSION_MINOR);
+        errdefer device.wgl.destroyContext(ctx);
+        // Make sure it can be made current at all, then give it back so the
+        // main thread does not hold the context.
+        try device.wgl.makeCurrent(ctx);
+        device.wgl.releaseCurrent();
+        return .{
+            .alloc = alloc,
+            .blending = opts.config.blending,
+            .device = device,
+            .egl_context = {},
+            .wgl_context = ctx,
+        };
+    }
+
     const display = device.display;
 
     // Bind to OpenGL API explicitly before we create the context,
@@ -86,10 +105,17 @@ pub fn init(
         .blending = opts.config.blending,
         .device = device,
         .egl_context = context,
+        .wgl_context = {},
     };
 }
 
 pub fn deinit(self: *OpenGL) void {
+    if (comptime Device.is_windows) {
+        self.device.wgl.releaseCurrent();
+        self.device.wgl.destroyContext(self.wgl_context);
+        self.* = undefined;
+        return;
+    }
     self.device.display.releaseCurrent();
     self.egl_context.destroy(self.device.display) catch {};
     self.* = undefined;
@@ -200,6 +226,11 @@ fn prepareContext(getProcAddress: anytype) !void {
 /// function pointers so all subsequent GL work on this thread is valid.
 pub fn threadEnter(self: *OpenGL, surface: *apprt.Surface) !void {
     _ = surface;
+    if (comptime Device.is_windows) {
+        try self.device.wgl.makeCurrent(self.wgl_context);
+        try prepareContext(&Device.wgl_impl.getProcAddress);
+        return;
+    }
     try self.device.display.makeCurrent(null, null, self.egl_context);
     // Load our function pointers for this thread's threadlocal.
     try prepareContext(&gl.egl.getProcAddress);
@@ -209,6 +240,11 @@ pub fn threadEnter(self: *OpenGL, surface: *apprt.Surface) !void {
 /// thread; unbinds the context from this thread so it can be destroyed on
 /// the main thread.
 pub fn threadExit(self: *OpenGL) void {
+    if (comptime Device.is_windows) {
+        self.device.wgl.releaseCurrent();
+        gl.glad.unload();
+        return;
+    }
     self.device.display.releaseCurrent();
     gl.glad.unload();
 }
@@ -280,8 +316,8 @@ pub fn present(
     presentation_health: rendererpkg.Health,
 ) !ExportedFrame {
     // We only export DMABUFs when the apprt can present them.
-    // Otherwise, use CPU buffers.
-    if (presentation_health == .healthy) {
+    // Otherwise, use CPU buffers. Windows has no DMABUF at all.
+    if (comptime !Device.is_windows) if (presentation_health == .healthy) {
         if (target.exportDmabuf(self.device.display, self.egl_context)) |dmabuf| {
             return .{ .dmabuf = dmabuf };
         } else |err| {
@@ -290,7 +326,7 @@ pub fn present(
                 .{err},
             );
         }
-    }
+    };
 
     return .{ .memory = .{
         .width = @intCast(target.width),

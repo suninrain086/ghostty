@@ -14,6 +14,17 @@ pub const std = @import("std");
 /// This matches the maximum found in apprts such as GTK.
 pub const max_planes = 4;
 
+/// DMABUFs only exist on Linux and FreeBSD. Elsewhere (Windows) the type
+/// still has to compile because ExportedFrame names it, so use a plain
+/// int that is never a valid fd.
+const is_windows = @import("builtin").os.tag == .windows;
+const Fd = if (is_windows) c_int else std.posix.fd_t;
+
+fn closeFd(fd: Fd) void {
+    if (comptime is_windows) return;
+    _ = std.posix.system.close(fd);
+}
+
 /// Width of the texture in device pixels.
 width: u32,
 
@@ -41,7 +52,7 @@ pub const Planes = struct {
     count: u8,
 
     /// File descriptor for each plane.
-    fds: [max_planes]std.posix.fd_t = @splat(-1),
+    fds: [max_planes]Fd = @splat(-1),
 
     /// Offset into the DMABUF where each plane starts, in bytes.
     offsets: [max_planes]c_int = @splat(0),
@@ -52,7 +63,7 @@ pub const Planes = struct {
     /// Close all valid fds.
     pub fn deinit(self: Planes) void {
         for (self.fds[0..self.count]) |fd| {
-            if (fd >= 0) _ = std.posix.system.close(fd);
+            if (fd >= 0) closeFd(fd);
         }
     }
 
@@ -63,7 +74,7 @@ pub const Planes = struct {
         var n_valid: usize = 0;
         while (n_valid < self.count) : (n_valid += 1) {
             if (self.fds[n_valid] < 0) {
-                for (self.fds[0..n_valid]) |bad| _ = std.posix.system.close(bad);
+                for (self.fds[0..n_valid]) |bad| closeFd(bad);
                 return error.BadDmabuf;
             }
         }

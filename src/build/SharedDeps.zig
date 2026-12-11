@@ -224,14 +224,22 @@ pub fn add(
     // POSIX C imports that are used throughout Ghostty on a general basis.
     // (note: errno is C stdlib but we just include it here because that's
     // where it's generally included otherwise)
+    // pwd.h does not exist on Windows; src/os/passwd.zig, its only
+    // user, does not import posix_c there.
+    const posix_c_files: []const translate_c.Options.IncludeFile = if (target.result.os.tag == .windows) &.{
+        .{ .path = "errno.h" },
+        .{ .path = "signal.h" },
+        .{ .path = "sys/types.h" },
+        .{ .path = "unistd.h" },
+    } else &.{
+        .{ .path = "errno.h" },
+        .{ .path = "pwd.h" },
+        .{ .path = "signal.h" },
+        .{ .path = "sys/types.h" },
+        .{ .path = "unistd.h" },
+    };
     try translate_c.addImportToModule(b, "posix_c", step.root_module, .{
-        .source = .{ .includes = .{ .files = &.{
-            .{ .path = "errno.h" },
-            .{ .path = "pwd.h" },
-            .{ .path = "signal.h" },
-            .{ .path = "sys/types.h" },
-            .{ .path = "unistd.h" },
-        } } },
+        .source = .{ .includes = .{ .files = posix_c_files } },
         .target = target,
         .optimize = optimize,
     });
@@ -659,6 +667,22 @@ pub fn add(
                 .{ .root_source_file = nf_symbols.path("SymbolsNerdFont-Regular.ttf") },
             );
         }
+    }
+
+    // The Windows libghostty is a DLL (a .lib step) that renders with
+    // OpenGL through WGL, so it needs glad and the system GL libraries
+    // that an exe would otherwise get below.
+    if (step.kind == .lib and target.result.os.tag == .windows and
+        self.config.renderer == .opengl)
+    {
+        step.root_module.addIncludePath(b.path("vendor/glad/include/"));
+        step.root_module.addCSourceFile(.{
+            .file = b.path("vendor/glad/src/gl.c"),
+            .flags = &.{},
+        });
+        step.root_module.linkSystemLibrary("opengl32", .{});
+        step.root_module.linkSystemLibrary("gdi32", .{});
+        step.root_module.linkSystemLibrary("user32", .{});
     }
 
     // If we're building an exe then we have additional dependencies.

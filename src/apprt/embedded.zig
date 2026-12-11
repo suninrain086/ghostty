@@ -382,6 +382,7 @@ pub const App = struct {
 pub const Platform = union(PlatformTag) {
     macos: MacOS,
     ios: IOS,
+    windows: Windows,
 
     // If our build target for libghostty is not darwin then we do
     // not include macos support at all.
@@ -395,6 +396,13 @@ pub const Platform = union(PlatformTag) {
         uiview: objc.Object,
     } else void;
 
+    pub const Windows = if (builtin.target.os.tag == .windows) struct {
+        /// The HWND the host draws frames into. libghostty does not draw
+        /// to it itself; the host pulls frames with
+        /// ghostty_surface_take_frame and presents them.
+        hwnd: *anyopaque,
+    } else void;
+
     // The C ABI compatible version of this union. The tag is expected
     // to be stored elsewhere.
     pub const C = extern union {
@@ -404,6 +412,10 @@ pub const Platform = union(PlatformTag) {
 
         ios: extern struct {
             uiview: ?*anyopaque,
+        },
+
+        windows: extern struct {
+            hwnd: ?*anyopaque,
         },
     };
 
@@ -424,6 +436,10 @@ pub const Platform = union(PlatformTag) {
                     break :ios error.UIViewMustBeSet);
                 break :ios .{ .ios = .{ .uiview = uiview } };
             } else error.UnsupportedPlatform,
+
+            .windows => if (Windows != void) .{ .windows = .{
+                .hwnd = c_platform.windows.hwnd orelse return error.HWNDMustBeSet,
+            } } else error.UnsupportedPlatform,
         };
     }
 };
@@ -434,6 +450,7 @@ pub const PlatformTag = enum(c_int) {
 
     macos = 1,
     ios = 2,
+    windows = 3,
 };
 
 pub const EnvVar = extern struct {
@@ -2120,6 +2137,57 @@ pub const CAPI = struct {
     /// Tell the surface that it needs to schedule a render
     export fn ghostty_surface_refresh(surface: *Surface) void {
         surface.refresh();
+    }
+
+    /// ghostty_frame_s: a CPU frame the host presents itself.
+    const Frame = extern struct {
+        width: u32,
+        height: u32,
+        /// Tightly packed RGBA8, premultiplied alpha, top row first.
+        pixels: ?[*]const u8,
+        /// Opaque handle; pass it back to ghostty_surface_free_frame.
+        handle: ?*anyopaque,
+    };
+
+    /// Take the latest frame the renderer finished, if any. Returns false
+    /// when there is no new frame since the last take. Only renderers
+    /// that export CPU frames (OpenGL on Windows) produce frames; the
+    /// host typically calls this when it gets GHOSTTY_ACTION_RENDER.
+    export fn ghostty_surface_take_frame(surface: *Surface, out: *Frame) bool {
+        const ExportedFrame = renderer.Renderer.ExportedFrame;
+        if (comptime ExportedFrame == void) return false;
+        const frame = surface.core_surface.renderer.takeFrame() orelse return false;
+        const mem = switch (frame) {
+            .memory => |m| m,
+            else => {
+                frame.deinit();
+                return false;
+            },
+        };
+        const alloc = surface.app.core_app.alloc;
+        const owned = alloc.create(ExportedFrame) catch {
+            frame.deinit();
+            return false;
+        };
+        owned.* = frame;
+        out.* = .{
+            .width = mem.width,
+            .height = mem.height,
+            .pixels = mem.pixels.ptr,
+            .handle = owned,
+        };
+        return true;
+    }
+
+    /// Free a frame returned by ghostty_surface_take_frame.
+    export fn ghostty_surface_free_frame(surface: *Surface, frame: *Frame) void {
+        const ExportedFrame = renderer.Renderer.ExportedFrame;
+        if (comptime ExportedFrame == void) return;
+        const ptr: *ExportedFrame = @ptrCast(@alignCast(frame.handle orelse return));
+        ptr.deinit();
+        surface.app.core_app.alloc.destroy(ptr);
+        frame.handle = null;
+        frame.pixels = null;
     }
 
     /// Tell the surface that it needs to schedule a render

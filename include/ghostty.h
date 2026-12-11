@@ -86,6 +86,7 @@ typedef enum {
   GHOSTTY_PLATFORM_INVALID,
   GHOSTTY_PLATFORM_MACOS,
   GHOSTTY_PLATFORM_IOS,
+  GHOSTTY_PLATFORM_WINDOWS,
 } ghostty_platform_e;
 
 typedef enum {
@@ -510,10 +511,24 @@ typedef struct {
   void* GHOSTTY_NULLABLE uiview;
 } ghostty_platform_ios_s;
 
+typedef struct {
+  void* GHOSTTY_NULLABLE hwnd;
+} ghostty_platform_windows_s;
+
 typedef union {
   ghostty_platform_macos_s macos;
   ghostty_platform_ios_s ios;
+  ghostty_platform_windows_s windows;
 } ghostty_platform_u;
+
+// A CPU frame the host presents itself (OpenGL renderer on Windows).
+// pixels are tightly packed RGBA8, premultiplied alpha, top row first.
+typedef struct {
+  uint32_t width;
+  uint32_t height;
+  const uint8_t* GHOSTTY_NULLABLE pixels;
+  void* GHOSTTY_NULLABLE handle;
+} ghostty_frame_s;
 
 typedef enum {
   GHOSTTY_SURFACE_CONTEXT_WINDOW = 0,
@@ -1216,6 +1231,8 @@ GHOSTTY_API void ghostty_surface_set_content_scale(ghostty_surface_t, double, do
 GHOSTTY_API void ghostty_surface_set_focus(ghostty_surface_t, bool);
 GHOSTTY_API void ghostty_surface_set_occlusion(ghostty_surface_t, bool);
 GHOSTTY_API void ghostty_surface_set_size(ghostty_surface_t, uint32_t, uint32_t);
+GHOSTTY_API bool ghostty_surface_take_frame(ghostty_surface_t, ghostty_frame_s*);
+GHOSTTY_API void ghostty_surface_free_frame(ghostty_surface_t, ghostty_frame_s*);
 GHOSTTY_API ghostty_surface_size_s ghostty_surface_size(ghostty_surface_t);
 GHOSTTY_API uint64_t ghostty_surface_foreground_pid(ghostty_surface_t);
 GHOSTTY_API ghostty_string_s ghostty_surface_tty_name(ghostty_surface_t);

@@ -20,3 +20,13 @@ pub fn pipe() ![2]posix.fd_t {
         },
     }
 }
+
+/// Close one end of a pipe from pipe(). On Windows the ends are Win32
+/// HANDLEs, which the CRT's close() must not be given (the UCRT treats
+/// that as an invalid parameter and fail-fasts the process).
+pub fn close(fd: posix.fd_t) void {
+    switch (builtin.target.os.tag) {
+        else => _ = posix.system.close(fd),
+        .windows => _ = windows.exp.kernel32.CloseHandle(fd),
+    }
+}

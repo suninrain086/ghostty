@@ -256,6 +256,13 @@ pub const exp = struct {
             hProcess: HANDLE,
             uExitCode: UINT,
         ) callconv(.winapi) BOOL;
+        pub extern "kernel32" fn WriteFile(
+            hFile: HANDLE,
+            lpBuffer: *const anyopaque,
+            nNumberOfBytesToWrite: DWORD,
+            lpNumberOfBytesWritten: ?*DWORD,
+            lpOverlapped: ?*OVERLAPPED,
+        ) callconv(.winapi) BOOL;
         pub extern "kernel32" fn CancelIoEx(
             hFile: HANDLE,
             lpOverlapped: ?*OVERLAPPED,

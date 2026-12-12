@@ -1,0 +1,56 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <RootNamespace>Ghostty</RootNamespace>
+    <AssemblyName>Ghostty</AssemblyName>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+
+    <!-- Unpackaged, self-contained: no MSIX, no system Windows App Runtime. -->
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <EnableMsixTooling>false</EnableMsixTooling>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+  </ItemGroup>
+
+  <!--
+    libghostty. build.ps1 builds it with zig; the DLL is copied next to the
+    exe as libghostty.dll (not ghostty.dll: that would collide with the
+    managed Ghostty.dll on a case-insensitive file system).
+  -->
+  <PropertyGroup>
+    <GhosttyDll>$(MSBuildThisFileDirectory)..\..\zig-out\lib\ghostty-internal.dll</GhosttyDll>
+  </PropertyGroup>
+  <ItemGroup Condition="Exists('$(GhosttyDll)')">
+    <None Include="$(GhosttyDll)" Link="libghostty.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+  <Target Name="WarnMissingGhosttyDll" BeforeTargets="Build" Condition="!Exists('$(GhosttyDll)')">
+    <Warning Text="libghostty not found at $(GhosttyDll). Run windows\scripts\build.ps1 (or zig build -Dapp-runtime=none -Dtarget=x86_64-windows-gnu) first." />
+  </Target>
+
+  <!--
+    The apphost reserves a 1 MiB main-thread stack, which libghostty
+    overflows in ghostty_init. Raise it to 16 MiB (Zig's default for exes).
+    Runs after build and after publish, since publish writes a fresh apphost.
+  -->
+  <Target Name="GhosttyStackSize" AfterTargets="Build;Publish">
+    <PropertyGroup>
+      <_GhosttyExe Condition="'$(_IsPublishing)' == 'true'">$(PublishDir)$(AssemblyName).exe</_GhosttyExe>
+      <_GhosttyExe Condition="'$(_IsPublishing)' != 'true'">$(OutDir)$(AssemblyName).exe</_GhosttyExe>
+    </PropertyGroup>
+    <Exec Condition="Exists('$(_GhosttyExe)')" Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\scripts\set-stack-size.ps1&quot; -Path &quot;$(_GhosttyExe)&quot;" />
+  </Target>
+
+</Project>

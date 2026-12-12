@@ -1,0 +1,392 @@
+// P/Invoke bindings for the libghostty C API (include/ghostty.h).
+//
+// Only what the host uses so far is bound. Struct layouts must match the
+// C header exactly; the sizes noted on each struct were measured with
+// zig cc for x86_64-windows-gnu. Change both sides together.
+
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+namespace Ghostty.Core;
+
+internal static unsafe partial class Native
+{
+    private const string Lib = "libghostty";
+
+    public const int GHOSTTY_SUCCESS = 0;
+
+    // ghostty_platform_e
+    public const int PLATFORM_WINDOWS = 3;
+
+    // ghostty_clipboard_e
+    public const int CLIPBOARD_STANDARD = 0;
+
+    // ghostty_clipboard_read_result_e
+    public const int CLIPBOARD_READ_STARTED = 0;
+    public const int CLIPBOARD_READ_UNAVAILABLE = 1;
+    public const int CLIPBOARD_READ_UNSUPPORTED = 2;
+
+    // ghostty_target_tag_e
+    public const int TARGET_APP = 0;
+    public const int TARGET_SURFACE = 1;
+
+    // ghostty_input_action_e
+    public const int INPUT_RELEASE = 0;
+    public const int INPUT_PRESS = 1;
+    public const int INPUT_REPEAT = 2;
+
+    // ghostty_input_mouse_state_e
+    public const int MOUSE_RELEASE = 0;
+    public const int MOUSE_PRESS = 1;
+
+    // ghostty_color_scheme_e
+    public const int COLOR_SCHEME_LIGHT = 0;
+    public const int COLOR_SCHEME_DARK = 1;
+
+    [Flags]
+    public enum Mods : int
+    {
+        None = 0,
+        Shift = 1 << 0,
+        Ctrl = 1 << 1,
+        Alt = 1 << 2,
+        Super = 1 << 3,
+        Caps = 1 << 4,
+        Num = 1 << 5,
+        ShiftRight = 1 << 6,
+        CtrlRight = 1 << 7,
+        AltRight = 1 << 8,
+        SuperRight = 1 << 9,
+    }
+
+    public enum MouseButton : int
+    {
+        Unknown = 0,
+        Left = 1,
+        Right = 2,
+        Middle = 3,
+        Four = 4,
+        Five = 5,
+    }
+
+    /// ghostty_action_tag_e. Keep in the same order as the header.
+    public enum ActionTag : int
+    {
+        Quit,
+        NewWindow,
+        NewTab,
+        CloseTab,
+        NewSplit,
+        CloseAllWindows,
+        ToggleMaximize,
+        ToggleFullscreen,
+        ToggleTabOverview,
+        ToggleWindowDecorations,
+        ToggleQuickTerminal,
+        ToggleCommandPalette,
+        ToggleVisibility,
+        ToggleBackgroundOpacity,
+        MoveTab,
+        GotoTab,
+        GotoSplit,
+        GotoWindow,
+        ResizeSplit,
+        EqualizeSplits,
+        ToggleSplitZoom,
+        PresentTerminal,
+        SizeLimit,
+        ResetWindowSize,
+        InitialSize,
+        CellSize,
+        Scrollbar,
+        Render,
+        Inspector,
+        ShowGtkInspector,
+        RenderInspector,
+        ExportTerminalIo,
+        DesktopNotification,
+        SetTitle,
+        SetTabTitle,
+        SetWindowTitle,
+        PromptTitle,
+        Pwd,
+        MouseShape,
+        MouseVisibility,
+        MouseOverLink,
+        RendererHealth,
+        OpenConfig,
+        QuitTimer,
+        FloatWindow,
+        SecureInput,
+        KeySequence,
+        KeyTable,
+        ColorChange,
+        ReloadConfig,
+        ConfigChange,
+        CloseWindow,
+        RingBell,
+        SelectionChanged,
+        Undo,
+        Redo,
+        CheckForUpdates,
+        OpenUrl,
+        ShowChildExited,
+        ProgressReport,
+        ShowOnScreenKeyboard,
+        CommandFinished,
+        StartSearch,
+        EndSearch,
+        SearchTotal,
+        SearchSelected,
+        Readonly,
+        CopyTitleToClipboard,
+        MoveTabToNewWindow,
+        ResizeWindow,
+        SetWindowTheme,
+    }
+
+    /// ghostty_input_key_s (32 bytes).
+    [StructLayout(LayoutKind.Sequential)]
+    public struct InputKey
+    {
+        public int Action;
+        public Mods Mods;
+        public Mods ConsumedMods;
+        public uint Keycode;
+        public byte* Text;
+        public uint UnshiftedCodepoint;
+        public byte Composing;
+    }
+
+    /// ghostty_runtime_config_s (64 bytes).
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RuntimeConfig
+    {
+        public nint Userdata;
+        public byte SupportsSelectionClipboard;
+        public delegate* unmanaged<nint, void> WakeupCb;
+        public delegate* unmanaged<nint, Target, ActionValue, byte> ActionCb;
+        public delegate* unmanaged<nint, int, nint, byte**, nuint, byte, int> ReadClipboardCb;
+        public delegate* unmanaged<nint, ClipboardConfirm*, nint, int, void> ConfirmReadClipboardCb;
+        public delegate* unmanaged<nint, int, ClipboardContent*, nuint, byte, void> WriteClipboardCb;
+        public delegate* unmanaged<nint, byte, void> CloseSurfaceCb;
+    }
+
+    /// ghostty_surface_config_s (88 bytes). The platform union is a single
+    /// pointer for every platform, so it is flattened to PlatformHandle.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SurfaceConfig
+    {
+        public int PlatformTag;
+        public nint PlatformHandle;
+        public nint Userdata;
+        public double ScaleFactor;
+        public float FontSize;
+        public byte* WorkingDirectory;
+        public byte* Command;
+        public nint EnvVars;
+        public nuint EnvVarCount;
+        public byte* InitialInput;
+        public byte WaitAfterCommand;
+        public int Context;
+    }
+
+    /// ghostty_target_s (16 bytes).
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Target
+    {
+        public int Tag;
+        public nint Surface;
+    }
+
+    /// ghostty_action_s (32 bytes). Payload is the 24-byte union; read it
+    /// with <see cref="Payload{T}"/>.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ActionValue
+    {
+        public ActionTag Tag;
+        public ActionUnion Union;
+
+        public readonly T Payload<T>() where T : unmanaged
+        {
+            var u = Union;
+            return Unsafe.As<ActionUnion, T>(ref u);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential, Size = 24)]
+    public struct ActionUnion
+    {
+        private long _a, _b, _c;
+    }
+
+    /// ghostty_action_set_title_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ActionSetTitle
+    {
+        public byte* Title;
+    }
+
+    /// ghostty_action_open_url_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ActionOpenUrl
+    {
+        public int Kind;
+        public byte* Url;
+        public nuint Len;
+    }
+
+    /// ghostty_frame_s (24 bytes). RGBA8, premultiplied, top row first.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Frame
+    {
+        public uint Width;
+        public uint Height;
+        public byte* Pixels;
+        public nint Handle;
+    }
+
+    /// ghostty_clipboard_content_s (24 bytes).
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ClipboardContent
+    {
+        public byte* Mime;
+        public byte* Data;
+        public nuint Len;
+    }
+
+    /// ghostty_clipboard_complete_s (40 bytes).
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ClipboardComplete
+    {
+        public ClipboardContent* Contents;
+        public nuint ContentsLen;
+        public byte** Available;
+        public nuint AvailableLen;
+        public byte Confirmed;
+        public byte Remember;
+    }
+
+    /// ghostty_clipboard_confirm_s (48 bytes).
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ClipboardConfirm
+    {
+        public ClipboardContent* Contents;
+        public nuint ContentsLen;
+        public byte** Available;
+        public nuint AvailableLen;
+        public byte* Name;
+        public byte CanRemember;
+    }
+
+    /// ghostty_diagnostic_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Diagnostic
+    {
+        public byte* Message;
+    }
+
+    // Global
+
+    [LibraryImport(Lib)]
+    public static partial int ghostty_init(nuint argc, byte** argv);
+
+    // Config
+
+    [LibraryImport(Lib)]
+    public static partial nint ghostty_config_new();
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_config_free(nint config);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_config_load_default_files(nint config);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_config_load_recursive_files(nint config);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_config_finalize(nint config);
+
+    [LibraryImport(Lib)]
+    public static partial uint ghostty_config_diagnostics_count(nint config);
+
+    [LibraryImport(Lib)]
+    public static partial Diagnostic ghostty_config_get_diagnostic(nint config, uint index);
+
+    // App
+
+    [LibraryImport(Lib)]
+    public static partial nint ghostty_app_new(RuntimeConfig* runtime, nint config);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_app_free(nint app);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_app_tick(nint app);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_app_set_focus(nint app, [MarshalAs(UnmanagedType.U1)] bool focused);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_app_set_color_scheme(nint app, int scheme);
+
+    // Surface
+
+    [LibraryImport(Lib)]
+    public static partial SurfaceConfig ghostty_surface_config_new();
+
+    [LibraryImport(Lib)]
+    public static partial nint ghostty_surface_new(nint app, SurfaceConfig* config);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_free(nint surface);
+
+    [LibraryImport(Lib)]
+    public static partial nint ghostty_surface_userdata(nint surface);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_set_content_scale(nint surface, double x, double y);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_set_focus(nint surface, [MarshalAs(UnmanagedType.U1)] bool focused);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_set_size(nint surface, uint width, uint height);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_set_color_scheme(nint surface, int scheme);
+
+    [LibraryImport(Lib)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool ghostty_surface_take_frame(nint surface, Frame* frame);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_free_frame(nint surface, Frame* frame);
+
+    [LibraryImport(Lib)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool ghostty_surface_key(nint surface, InputKey key);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_text(nint surface, byte* text, nuint len);
+
+    [LibraryImport(Lib)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool ghostty_surface_mouse_button(nint surface, int state, MouseButton button, Mods mods);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_mouse_pos(nint surface, double x, double y, Mods mods);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_mouse_scroll(nint surface, double x, double y, int scrollMods);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_complete_clipboard_request(nint surface, ClipboardComplete* complete, nint state);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_deny_clipboard_request(nint surface, nint state);
+
+    /// Decode a NUL-terminated UTF-8 string from libghostty.
+    public static string? Utf8(byte* p) => p == null ? null : Marshal.PtrToStringUTF8((nint)p);
+}

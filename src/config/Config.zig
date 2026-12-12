@@ -4903,8 +4903,17 @@ pub fn finalize(self: *Config) !void {
             switch (builtin.target.os.tag) {
                 .windows => {
                     if (self.command == null) {
-                        log.warn("no default shell found, will default to using cmd", .{});
-                        self.command = .{ .shell = "cmd.exe" };
+                        // Prefer PowerShell when installed, as other
+                        // Windows terminals do; cmd.exe is the last resort.
+                        var environ_map = try global.environMap();
+                        defer environ_map.deinit();
+                        const sh = try internal_os.defaultWindowsShell(
+                            global.io(),
+                            alloc,
+                            &environ_map,
+                        );
+                        log.info("default shell src=detect value={s}", .{sh});
+                        self.command = .{ .shell = sh };
                     }
 
                     if (wd == .home) {

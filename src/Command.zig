@@ -104,6 +104,12 @@ rt_post_fork_info: RtPostForkInfo,
 pseudo_console: if (builtin.target.os.tag == .windows) ?windows.HPCON else void =
     if (builtin.target.os.tag == .windows) null else {},
 
+/// Windows only: a Job Object holding the child and everything it spawns.
+/// It is created with KILL_ON_JOB_CLOSE, so closing it (or this process
+/// dying) takes the whole process tree down instead of orphaning it.
+job: if (builtin.target.os.tag == .windows) ?windows.HANDLE else void =
+    if (builtin.target.os.tag == .windows) null else {},
+
 /// User data that is sent to the callback. Set with setData and getData
 /// for a more user-friendly API.
 data: ?*anyopaque = null,
@@ -433,6 +439,14 @@ fn startWindows(self: *Command, arena: Allocator) !void {
     var flags: windows.DWORD = windows.CREATE_UNICODE_ENVIRONMENT;
     if (attribute_list != null) flags |= windows.EXTENDED_STARTUPINFO_PRESENT;
 
+    // Start suspended so the child is in the job before it can spawn
+    // anything. If the job cannot be set up we still run the child.
+    const job = createKillOnCloseJob();
+    if (job != null) flags |= windows.CREATE_SUSPENDED;
+    errdefer if (job) |j| {
+        _ = windows.exp.kernel32.CloseHandle(j);
+    };
+
     var process_information: windows.PROCESS_INFORMATION = undefined;
     if (windows.exp.kernel32.CreateProcessW(
         null,
@@ -447,7 +461,55 @@ fn startWindows(self: *Command, arena: Allocator) !void {
         &process_information,
     ) == windows.FALSE) return windows.unexpectedError(windows.GetLastError());
 
+    if (job) |j| {
+        if (windows.exp.kernel32.AssignProcessToJobObject(j, process_information.hProcess) == windows.FALSE) {
+            // Not fatal: the child just will not be tree-killed.
+            std.log.warn(
+                "failed to assign child to job object err={}",
+                .{windows.GetLastError()},
+            );
+            _ = windows.exp.kernel32.CloseHandle(j);
+        } else {
+            self.job = j;
+        }
+        if (windows.exp.kernel32.ResumeThread(process_information.hThread) == 0xFFFFFFFF) {
+            const err = windows.GetLastError();
+            _ = windows.exp.kernel32.TerminateProcess(process_information.hProcess, 1);
+            _ = windows.exp.kernel32.CloseHandle(process_information.hThread);
+            _ = windows.exp.kernel32.CloseHandle(process_information.hProcess);
+            return windows.unexpectedError(err);
+        }
+    }
+    _ = windows.exp.kernel32.CloseHandle(process_information.hThread);
+
     self.pid = process_information.hProcess;
+}
+
+/// Create a Job Object that kills all of its processes when the last
+/// handle to it is closed. Returns null if it cannot be created.
+fn createKillOnCloseJob() ?windows.HANDLE {
+    const job = windows.exp.kernel32.CreateJobObjectW(null, null) orelse return null;
+    var info = std.mem.zeroes(windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION);
+    info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (windows.exp.kernel32.SetInformationJobObject(
+        job,
+        windows.JobObjectExtendedLimitInformation,
+        &info,
+        @sizeOf(windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION),
+    ) == windows.FALSE) {
+        _ = windows.exp.kernel32.CloseHandle(job);
+        return null;
+    }
+    return job;
+}
+
+/// Kill the whole process tree (Windows). Safe to call more than once.
+pub fn killTree(self: *Command) void {
+    if (comptime builtin.target.os.tag != .windows) return;
+    const job = self.job orelse return;
+    _ = windows.exp.kernel32.TerminateJobObject(job, 0);
+    _ = windows.exp.kernel32.CloseHandle(job);
+    self.job = null;
 }
 
 fn setupFd(src: File.Handle, target: i32) !void {

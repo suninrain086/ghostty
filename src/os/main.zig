@@ -13,6 +13,7 @@ const locale = @import("locale.zig");
 const mouse = @import("mouse.zig");
 const openpkg = @import("open.zig");
 const pipepkg = @import("pipe.zig");
+const default_shell = @import("default_shell.zig");
 const resourcesdir = @import("resourcesdir.zig");
 const systemd = @import("systemd.zig");
 const kernel_info = @import("kernel_info.zig");
@@ -53,6 +54,7 @@ pub const open = openpkg.open;
 pub const OpenType = openpkg.Type;
 pub const pipe = pipepkg.pipe;
 pub const closePipe = pipepkg.close;
+pub const defaultWindowsShell = default_shell.windows;
 pub const resourcesDir = resourcesdir.resourcesDir;
 pub const ResourcesDir = resourcesdir.ResourcesDir;
 pub const ShellEscapeWriter = shell.ShellEscapeWriter;
@@ -65,6 +67,7 @@ test {
     _ = edit;
     _ = i18n;
     _ = path;
+    _ = default_shell;
     _ = uri;
     _ = shell;
 

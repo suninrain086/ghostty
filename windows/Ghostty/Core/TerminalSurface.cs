@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
@@ -45,9 +44,23 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     /// the process is still alive.
     public event Action<bool>? CloseRequested;
 
+    /// Raised on the UI thread when the terminal rang the bell (BEL).
+    public event Action? BellRang;
+
+    /// Raised on the UI thread when the child process exited while the
+    /// surface stays open (wait-after-command or an abnormal exit).
+    public event Action<Native.ChildExited>? ChildExited;
+
+    /// Raised on the UI thread when the pointer enters (url) or leaves
+    /// (null) a link.
+    public event Action<string?>? LinkHovered;
+
     /// The window that hosts this surface. libghostty does not draw to it
     /// in M0, but the surface config requires one.
     public nint WindowHandle { get; set; }
+
+    /// The libghostty surface handle, or 0 before load and after close.
+    public nint Handle => _surface;
 
     public TerminalSurface()
     {
@@ -182,8 +195,42 @@ internal sealed unsafe partial class TerminalSurface : UserControl
             }
 
             case Native.ActionTag.MouseShape:
-                // M1 maps all ghostty cursor shapes; M0 keeps the I-beam.
-                return false;
+            {
+                var shape = (Native.MouseShape)action.Payload<int>();
+                OnUi(() => SetCursorShape(shape));
+                return true;
+            }
+
+            case Native.ActionTag.MouseVisibility:
+            {
+                bool visible = action.Payload<int>() == Native.MOUSE_VISIBLE;
+                OnUi(() => SetCursorVisible(visible));
+                return true;
+            }
+
+            case Native.ActionTag.MouseOverLink:
+            {
+                var p = action.Payload<Native.ActionMouseOverLink>();
+                string? url = p.Url == null || p.Len == 0
+                    ? null
+                    : Encoding.UTF8.GetString(p.Url, checked((int)p.Len));
+                OnUi(() => LinkHovered?.Invoke(url));
+                return true;
+            }
+
+            case Native.ActionTag.RingBell:
+                OnUi(() => BellRang?.Invoke());
+                return true;
+
+            case Native.ActionTag.ShowChildExited:
+            {
+                var info = action.Payload<Native.ChildExited>();
+                // Ignore exits during startup (runtime 0); the core then
+                // writes its own message into the terminal.
+                if (info.RuntimeMs == 0) return false;
+                OnUi(() => ChildExited?.Invoke(info));
+                return true;
+            }
 
             case Native.ActionTag.CloseWindow:
             case Native.ActionTag.CloseTab:
@@ -201,26 +248,50 @@ internal sealed unsafe partial class TerminalSurface : UserControl
         else DispatcherQueue.TryEnqueue(() => fn());
     }
 
-    private static void OpenUrl(string url)
+    private static void OpenUrl(string url) => Shell.OpenUrl(url);
+
+    //---------------------------------------------------------------
+    // Cursor
+
+    private InputSystemCursorShape _cursorShape = InputSystemCursorShape.IBeam;
+    private bool _cursorVisible = true;
+
+    private void SetCursorShape(Native.MouseShape shape)
     {
-        // Only hand real URLs and existing paths to the shell, never
-        // arbitrary command strings.
-        bool ok = Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
-                  (uri.Scheme is "http" or "https" or "mailto" or "file" || Path.Exists(url));
-        if (!ok)
-        {
-            Log.Info($"refusing to open {url}");
-            return;
-        }
-        try
-        {
-            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-        }
-        catch (Exception e)
-        {
-            Log.Info($"open url failed: {e.Message}");
-        }
+        _cursorShape = CursorFor(shape);
+        if (_cursorVisible) ProtectedCursor = InputSystemCursor.Create(_cursorShape);
     }
+
+    private void SetCursorVisible(bool visible)
+    {
+        if (_cursorVisible == visible) return;
+        _cursorVisible = visible;
+        // WinUI hides the pointer over an element whose cursor is null.
+        ProtectedCursor = visible ? InputSystemCursor.Create(_cursorShape) : null;
+    }
+
+    /// Map ghostty (CSS-style) cursor names to the closest Windows cursor.
+    private static InputSystemCursorShape CursorFor(Native.MouseShape shape) => shape switch
+    {
+        Native.MouseShape.Text or Native.MouseShape.VerticalText => InputSystemCursorShape.IBeam,
+        Native.MouseShape.Pointer or Native.MouseShape.Alias => InputSystemCursorShape.Hand,
+        Native.MouseShape.Help => InputSystemCursorShape.Help,
+        Native.MouseShape.Wait => InputSystemCursorShape.Wait,
+        Native.MouseShape.Progress => InputSystemCursorShape.AppStarting,
+        Native.MouseShape.Crosshair or Native.MouseShape.Cell => InputSystemCursorShape.Cross,
+        Native.MouseShape.Move or Native.MouseShape.AllScroll
+            or Native.MouseShape.Grab or Native.MouseShape.Grabbing => InputSystemCursorShape.SizeAll,
+        Native.MouseShape.NoDrop or Native.MouseShape.NotAllowed => InputSystemCursorShape.UniversalNo,
+        Native.MouseShape.ColResize or Native.MouseShape.EResize or Native.MouseShape.WResize
+            or Native.MouseShape.EwResize => InputSystemCursorShape.SizeWestEast,
+        Native.MouseShape.RowResize or Native.MouseShape.NResize or Native.MouseShape.SResize
+            or Native.MouseShape.NsResize => InputSystemCursorShape.SizeNorthSouth,
+        Native.MouseShape.NeResize or Native.MouseShape.SwResize
+            or Native.MouseShape.NeswResize => InputSystemCursorShape.SizeNortheastSouthwest,
+        Native.MouseShape.NwResize or Native.MouseShape.SeResize
+            or Native.MouseShape.NwseResize => InputSystemCursorShape.SizeNorthwestSoutheast,
+        _ => InputSystemCursorShape.Arrow,
+    };
 
     //---------------------------------------------------------------
     // Presentation (CPU path)
@@ -288,6 +359,78 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     {
         if (_surface != 0) Native.ghostty_surface_deny_clipboard_request(_surface, state);
     }
+
+    private void CompleteConfirmed(nint state, Features.ClipboardConfirmation.Request request, bool remember)
+    {
+        if (_surface == 0) return;
+
+        // Pin everything in native memory for the duration of the call.
+        var allocations = new List<nint>();
+        nint Pin(byte[] bytes, bool nulTerminate)
+        {
+            int n = bytes.Length + (nulTerminate ? 1 : 0);
+            nint p = Marshal.AllocHGlobal(Math.Max(n, 1));
+            Marshal.Copy(bytes, 0, p, bytes.Length);
+            if (nulTerminate) ((byte*)p)[bytes.Length] = 0;
+            allocations.Add(p);
+            return p;
+        }
+
+        try
+        {
+            int count = request.Contents.Count;
+            var contents = stackalloc Native.ClipboardContent[Math.Max(count, 1)];
+            for (int i = 0; i < count; i++)
+            {
+                var (mime, data) = request.Contents[i];
+                contents[i] = new Native.ClipboardContent
+                {
+                    Mime = (byte*)Pin(Encoding.UTF8.GetBytes(mime), true),
+                    Data = (byte*)Pin(data, false),
+                    Len = (nuint)data.Length,
+                };
+            }
+
+            int availCount = request.Available.Count;
+            var available = stackalloc byte*[Math.Max(availCount, 1)];
+            for (int i = 0; i < availCount; i++)
+                available[i] = (byte*)Pin(Encoding.UTF8.GetBytes(request.Available[i]), true);
+
+            var complete = new Native.ClipboardComplete
+            {
+                Contents = contents,
+                ContentsLen = (nuint)count,
+                Available = availCount > 0 ? available : null,
+                AvailableLen = (nuint)availCount,
+                Confirmed = 1,
+                Remember = remember ? (byte)1 : (byte)0,
+            };
+            Native.ghostty_surface_complete_clipboard_request(_surface, &complete, state);
+        }
+        finally
+        {
+            foreach (var p in allocations) Marshal.FreeHGlobal(p);
+        }
+    }
+
+    /// Run a keybind action by name (for example "paste_from_clipboard").
+    public bool PerformAction(string action)
+    {
+        if (_surface == 0) return false;
+        byte[] utf8 = Encoding.UTF8.GetBytes(action);
+        fixed (byte* p = utf8)
+            return Native.ghostty_surface_binding_action(_surface, p, (nuint)utf8.Length);
+    }
+
+    /// Ask libghostty to close this surface. It confirms first when a
+    /// program is running (per confirm-close-surface) by calling back
+    /// through close_surface.
+    public void RequestClose()
+    {
+        if (_surface != 0) Native.ghostty_surface_request_close(_surface);
+    }
+
+    public bool NeedsConfirmQuit => _surface != 0 && Native.ghostty_surface_needs_confirm_quit(_surface);
 
     //---------------------------------------------------------------
     // Keyboard

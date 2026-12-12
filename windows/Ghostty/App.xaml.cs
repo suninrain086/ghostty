@@ -1,4 +1,5 @@
 using Ghostty.Core;
+using Ghostty.Features.Settings;
 using Ghostty.Features.Terminal;
 using Ghostty.Helpers;
 using Microsoft.UI.Dispatching;
@@ -37,7 +38,30 @@ public partial class GhosttyApplication : Application
         }
 
         ghostty.AppAction += OnAppAction;
+        ghostty.ConfigErrors += ConfigErrorsWindow.Show;
+        ghostty.ConfigChanged += () =>
+        {
+            // A clean reload closes a stale error window.
+            if (GhosttyApp.Current?.Config.Diagnostics.Count == 0) ConfigErrorsWindow.Dismiss();
+        };
+
+        // Follow the system light/dark setting (for conditional config
+        // such as `theme = light:...,dark:...`).
+        _uiSettings.ColorValuesChanged += (_, _) =>
+            ghostty.SetColorScheme(SystemIsDark());
+        ghostty.SetColorScheme(SystemIsDark());
+
         NewWindow();
+        ghostty.ReportStartupDiagnostics();
+    }
+
+    private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new();
+
+    /// Windows has no "is dark" query; a light foreground means dark mode.
+    private bool SystemIsDark()
+    {
+        var fg = _uiSettings.GetColorValue(Windows.UI.ViewManagement.UIColorType.Foreground);
+        return fg.R + fg.G + fg.B > 3 * 128;
     }
 
     private void OnAppAction(Native.ActionTag tag)

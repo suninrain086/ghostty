@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Ghostty.Helpers;
@@ -25,18 +24,30 @@ internal sealed unsafe partial class GhosttyApp : IDisposable
     public static GhosttyApp? Current => _instance;
 
     private readonly DispatcherQueue _dispatcher;
-    private nint _config;
     private nint _app;
     private int _tickQueued;
+
+    /// The current app-level config. Replaced on every config change;
+    /// libghostty keeps its own clone, so this copy is the host's.
+    public GhosttyConfig Config { get; private set; }
 
     /// Raised on the UI thread for app-targeted actions the host handles.
     public event Action<Native.ActionTag>? AppAction;
 
+    /// Raised on the UI thread after the app config changed (reload or
+    /// conditional state change). Config holds the new value.
+    public event Action? ConfigChanged;
+
+    /// Raised on the UI thread when a config load produced diagnostics,
+    /// at startup and on every reload.
+    public event Action<IReadOnlyList<string>>? ConfigErrors;
+
     public nint Handle => _app;
 
-    private GhosttyApp(DispatcherQueue dispatcher)
+    private GhosttyApp(DispatcherQueue dispatcher, GhosttyConfig config)
     {
         _dispatcher = dispatcher;
+        Config = config;
     }
 
     /// Initialize libghostty and create the app. Must be called on the UI
@@ -54,8 +65,7 @@ internal sealed unsafe partial class GhosttyApp : IDisposable
         if (rc != Native.GHOSTTY_SUCCESS)
             throw new InvalidOperationException($"ghostty_init failed ({rc})");
 
-        var app = new GhosttyApp(dispatcher);
-        app._config = LoadConfig();
+        var app = new GhosttyApp(dispatcher, GhosttyConfig.Load());
 
         var rt = new Native.RuntimeConfig
         {
@@ -68,30 +78,13 @@ internal sealed unsafe partial class GhosttyApp : IDisposable
             WriteClipboardCb = &OnWriteClipboard,
             CloseSurfaceCb = &OnCloseSurface,
         };
-        app._app = Native.ghostty_app_new(&rt, app._config);
+        app._app = Native.ghostty_app_new(&rt, app.Config.Handle);
         if (app._app == 0)
             throw new InvalidOperationException("ghostty_app_new failed");
 
         _instance = app;
         Log.Info("ghostty app created");
         return app;
-    }
-
-    private static nint LoadConfig()
-    {
-        nint config = Native.ghostty_config_new();
-        if (config == 0) throw new InvalidOperationException("ghostty_config_new failed");
-        Native.ghostty_config_load_default_files(config);
-        Native.ghostty_config_load_recursive_files(config);
-        Native.ghostty_config_finalize(config);
-
-        uint n = Native.ghostty_config_diagnostics_count(config);
-        for (uint i = 0; i < n; i++)
-        {
-            var d = Native.ghostty_config_get_diagnostic(config, i);
-            Log.Info($"config: {Native.Utf8(d.Message)}");
-        }
-        return config;
     }
 
     public void SetFocus(bool focused)
@@ -105,10 +98,65 @@ internal sealed unsafe partial class GhosttyApp : IDisposable
             Native.ghostty_app_set_color_scheme(_app, dark ? Native.COLOR_SCHEME_DARK : Native.COLOR_SCHEME_LIGHT);
     }
 
+    /// True when quitting would kill a running program (per config).
+    public bool NeedsConfirmQuit => _app != 0 && Native.ghostty_app_needs_confirm_quit(_app);
+
     public void Tick()
     {
         Volatile.Write(ref _tickQueued, 0);
         if (_app != 0) Native.ghostty_app_tick(_app);
+    }
+
+    /// Reload the config from disk and apply it to the app and every
+    /// surface. A soft reload re-applies the current config, which
+    /// libghostty uses after conditional state (light/dark) changes.
+    public void ReloadConfig(bool soft = false)
+    {
+        if (_app == 0) return;
+        if (soft)
+        {
+            Native.ghostty_app_update_config(_app, Config.Handle);
+            return;
+        }
+
+        using var fresh = GhosttyConfig.Load();
+        Log.Info($"config reloaded ({fresh.Diagnostics.Count} diagnostics)");
+        // libghostty clones it; the CONFIG_CHANGE action that follows
+        // gives us the applied value to keep.
+        Native.ghostty_app_update_config(_app, fresh.Handle);
+        if (fresh.Diagnostics.Count > 0) ConfigErrors?.Invoke(fresh.Diagnostics);
+    }
+
+    /// Reload the config for one surface only (surface-targeted
+    /// reload_config action).
+    public void ReloadConfig(nint surface, bool soft)
+    {
+        if (soft)
+        {
+            Native.ghostty_surface_update_config(surface, Config.Handle);
+            return;
+        }
+        using var fresh = GhosttyConfig.Load();
+        Native.ghostty_surface_update_config(surface, fresh.Handle);
+    }
+
+    /// Open the config file in the user's default editor for that file
+    /// type, creating it from the template first if needed.
+    public static void OpenConfig()
+    {
+        var path = GhosttyConfig.OpenPath();
+        if (string.IsNullOrEmpty(path))
+        {
+            Log.Info("open config: no config path");
+            return;
+        }
+        Shell.OpenFile(path);
+    }
+
+    /// Show diagnostics from the initial load, once the UI exists.
+    public void ReportStartupDiagnostics()
+    {
+        if (Config.Diagnostics.Count > 0) ConfigErrors?.Invoke(Config.Diagnostics);
     }
 
     public void Dispose()
@@ -118,11 +166,7 @@ internal sealed unsafe partial class GhosttyApp : IDisposable
             Native.ghostty_app_free(_app);
             _app = 0;
         }
-        if (_config != 0)
-        {
-            Native.ghostty_config_free(_config);
-            _config = 0;
-        }
+        Config.Dispose();
         _instance = null;
     }
 
@@ -158,6 +202,54 @@ internal sealed unsafe partial class GhosttyApp : IDisposable
         var self = _instance;
         if (self is null) return false;
 
+        // Config actions are handled here for both targets: they are
+        // about the app's config, and the surface variant only differs
+        // in which surface gets the update.
+        switch (action.Tag)
+        {
+            case Native.ActionTag.ReloadConfig:
+            {
+                bool soft = action.Payload<Native.ActionReloadConfig>().Soft != 0;
+                nint surface = target.Tag == Native.TARGET_SURFACE ? target.Surface : 0;
+                // Reloading calls back into libghostty, so do it after the
+                // current tick returns.
+                self._dispatcher.TryEnqueue(() =>
+                {
+                    if (surface != 0) self.ReloadConfig(surface, soft);
+                    else self.ReloadConfig(soft);
+                });
+                return true;
+            }
+
+            case Native.ActionTag.ConfigChange:
+            {
+                if (target.Tag != Native.TARGET_APP) return true;
+                // The pointer is only valid during this callback; clone it.
+                var config = GhosttyConfig.CloneOf(action.Payload<Native.ActionConfigChange>().Config);
+                self._dispatcher.TryEnqueue(() =>
+                {
+                    var old = self.Config;
+                    self.Config = config;
+                    old.Dispose();
+                    self.ConfigChanged?.Invoke();
+                });
+                return true;
+            }
+
+            case Native.ActionTag.OpenConfig:
+                self._dispatcher.TryEnqueue(OpenConfig);
+                return true;
+
+            // App-wide window actions. libghostty targets the surface the
+            // keybind ran in (so a new window can inherit its working
+            // directory later), but the app owns the window list.
+            case Native.ActionTag.Quit:
+            case Native.ActionTag.NewWindow:
+            case Native.ActionTag.CloseAllWindows:
+                self._dispatcher.TryEnqueue(() => self.AppAction?.Invoke(action.Tag));
+                return true;
+        }
+
         if (target.Tag == Native.TARGET_SURFACE)
         {
             var surface = TerminalSurface.FromHandle(target.Surface);
@@ -165,16 +257,7 @@ internal sealed unsafe partial class GhosttyApp : IDisposable
             return surface.HandleAction(action);
         }
 
-        switch (action.Tag)
-        {
-            case Native.ActionTag.Quit:
-            case Native.ActionTag.NewWindow:
-            case Native.ActionTag.CloseAllWindows:
-                self._dispatcher.TryEnqueue(() => self.AppAction?.Invoke(action.Tag));
-                return true;
-            default:
-                return false;
-        }
+        return false;
     }
 
     [UnmanagedCallersOnly]
@@ -189,15 +272,16 @@ internal sealed unsafe partial class GhosttyApp : IDisposable
         return Native.CLIPBOARD_READ_STARTED;
     }
 
-
     [UnmanagedCallersOnly]
     private static void OnConfirmReadClipboard(nint userdata, Native.ClipboardConfirm* confirm, nint state, int request)
     {
-        // M0: no confirmation UI yet (M1 adds a dialog). Deny, which is
-        // the safe choice for unsafe pastes and OSC 52 reads.
         var surface = TerminalSurface.FromUserdata(userdata);
-        Log.Info($"clipboard confirmation requested (request={request}); denied, no UI yet");
-        surface?.DenyClipboardRequest(state);
+        var self = _instance;
+        if (surface is null || self is null) return;
+
+        // Copy what the dialog shows now; the pointers die after the call.
+        var info = Features.ClipboardConfirmation.Request.From(confirm, request);
+        self._dispatcher.TryEnqueue(() => _ = surface.ConfirmClipboardAsync(state, info));
     }
 
     [UnmanagedCallersOnly]

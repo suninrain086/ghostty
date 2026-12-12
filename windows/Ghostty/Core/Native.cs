@@ -286,6 +286,95 @@ internal static unsafe partial class Native
         public byte* Message;
     }
 
+    /// ghostty_string_s (24 bytes). Free with ghostty_string_free.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GhosttyString
+    {
+        public byte* Ptr;
+        public nuint Len;
+        public byte Sentinel;
+    }
+
+    /// ghostty_action_reload_config_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ActionReloadConfig
+    {
+        public byte Soft;
+    }
+
+    /// ghostty_action_config_change_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ActionConfigChange
+    {
+        public nint Config;
+    }
+
+    /// ghostty_surface_message_childexited_s (16 bytes).
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ChildExited
+    {
+        public uint ExitCode;
+        public ulong RuntimeMs;
+    }
+
+    /// ghostty_action_mouse_over_link_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ActionMouseOverLink
+    {
+        public byte* Url;
+        public nuint Len;
+    }
+
+    // ghostty_action_mouse_visibility_e
+    public const int MOUSE_VISIBLE = 0;
+    public const int MOUSE_HIDDEN = 1;
+
+    /// ghostty_action_mouse_shape_e. Keep in the same order as the header.
+    public enum MouseShape : int
+    {
+        Default,
+        ContextMenu,
+        Help,
+        Pointer,
+        Progress,
+        Wait,
+        Cell,
+        Crosshair,
+        Text,
+        VerticalText,
+        Alias,
+        Copy,
+        Move,
+        NoDrop,
+        NotAllowed,
+        Grab,
+        Grabbing,
+        AllScroll,
+        ColResize,
+        RowResize,
+        NResize,
+        EResize,
+        SResize,
+        WResize,
+        NeResize,
+        NwResize,
+        SeResize,
+        SwResize,
+        EwResize,
+        NsResize,
+        NeswResize,
+        NwseResize,
+        ZoomIn,
+        ZoomOut,
+    }
+
+    // ghostty_clipboard_request_e
+    public const int CLIPBOARD_REQUEST_PASTE = 0;
+    public const int CLIPBOARD_REQUEST_OSC_52_READ = 1;
+    public const int CLIPBOARD_REQUEST_OSC_52_WRITE = 2;
+    public const int CLIPBOARD_REQUEST_KITTY_READ = 3;
+    public const int CLIPBOARD_REQUEST_KITTY_WRITE = 4;
+
     // Global
 
     [LibraryImport(Lib)]
@@ -314,6 +403,19 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)]
     public static partial Diagnostic ghostty_config_get_diagnostic(nint config, uint index);
 
+    [LibraryImport(Lib)]
+    public static partial nint ghostty_config_clone(nint config);
+
+    [LibraryImport(Lib)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool ghostty_config_get(nint config, void* result, byte* key, nuint keyLen);
+
+    [LibraryImport(Lib)]
+    public static partial GhosttyString ghostty_config_open_path();
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_string_free(GhosttyString s);
+
     // App
 
     [LibraryImport(Lib)]
@@ -331,6 +433,13 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)]
     public static partial void ghostty_app_set_color_scheme(nint app, int scheme);
 
+    [LibraryImport(Lib)]
+    public static partial void ghostty_app_update_config(nint app, nint config);
+
+    [LibraryImport(Lib)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool ghostty_app_needs_confirm_quit(nint app);
+
     // Surface
 
     [LibraryImport(Lib)]
@@ -344,6 +453,24 @@ internal static unsafe partial class Native
 
     [LibraryImport(Lib)]
     public static partial nint ghostty_surface_userdata(nint surface);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_update_config(nint surface, nint config);
+
+    [LibraryImport(Lib)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool ghostty_surface_needs_confirm_quit(nint surface);
+
+    [LibraryImport(Lib)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool ghostty_surface_process_exited(nint surface);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_request_close(nint surface);
+
+    [LibraryImport(Lib)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool ghostty_surface_binding_action(nint surface, byte* action, nuint len);
 
     [LibraryImport(Lib)]
     public static partial void ghostty_surface_set_content_scale(nint surface, double x, double y);

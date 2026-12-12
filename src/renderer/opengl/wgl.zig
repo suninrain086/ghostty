@@ -3,13 +3,15 @@
 //! The renderer never draws to a window: it renders into a framebuffer
 //! object and hands the pixels to the apprt (see `OpenGL.present`). WGL
 //! still needs a device context with a pixel format to make a context
-//! current, so we create one hidden window that exists only to own that
-//! DC. All contexts created from a `Device` share it.
+//! current, so each context gets a hidden window that exists only to own
+//! its DC.
 //!
-//! This is proof-of-concept level: one shared DC means the contexts of
-//! different surfaces must not be current on different threads at the
-//! same instant on drivers that dislike it. Give each renderer its own
-//! hidden window if that ever shows up in practice.
+//! One DC per context matters because every surface has its own render
+//! thread, and those threads make their contexts current at the same
+//! time. A DC is not safe to use from several threads at once, so a
+//! shared one breaks (or corrupts) as soon as there are two surfaces.
+//! The `Device` keeps one window of its own to look up
+//! wglCreateContextAttribsARB and to pick the pixel format.
 const std = @import("std");
 
 const log = std.log.scoped(.opengl_wgl);
@@ -103,16 +105,19 @@ pub const Error = error{
     MissingCreateContextAttribs,
 };
 
-/// A WGL context.
-pub const Context = *opaque {};
+const pixel_format: PIXELFORMATDESCRIPTOR = .{
+    .dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL,
+    .iPixelType = PFD_TYPE_RGBA,
+    .cColorBits = 32,
+    .cAlphaBits = 8,
+};
 
-/// The device context shared by every GL context of an app.
-pub const Device = struct {
+/// A hidden window and its DC, with the pixel format set.
+const Drawable = struct {
     hwnd: HWND,
     hdc: HDC,
-    create_context_attribs: CreateContextAttribsFn,
 
-    pub fn init() Error!Device {
+    fn init() Error!Drawable {
         const class = std.unicode.utf8ToUtf16LeStringLiteral("STATIC");
         const name = std.unicode.utf8ToUtf16LeStringLiteral("ghostty-gl");
         const hwnd = CreateWindowExW(
@@ -134,59 +139,94 @@ pub const Device = struct {
         const hdc = GetDC(hwnd) orelse return error.DeviceContextFailed;
         errdefer _ = ReleaseDC(hwnd, hdc);
 
-        const pfd: PIXELFORMATDESCRIPTOR = .{
-            .dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL,
-            .iPixelType = PFD_TYPE_RGBA,
-            .cColorBits = 32,
-            .cAlphaBits = 8,
-        };
-        const format = ChoosePixelFormat(hdc, &pfd);
+        const format = ChoosePixelFormat(hdc, &pixel_format);
         if (format == 0) return error.PixelFormatFailed;
-        if (SetPixelFormat(hdc, format, &pfd) == 0) return error.PixelFormatFailed;
+        if (SetPixelFormat(hdc, format, &pixel_format) == 0) return error.PixelFormatFailed;
+
+        return .{ .hwnd = hwnd, .hdc = hdc };
+    }
+
+    fn deinit(self: Drawable) void {
+        _ = ReleaseDC(self.hwnd, self.hdc);
+        _ = DestroyWindow(self.hwnd);
+    }
+};
+
+/// A WGL context together with the DC it is made current on. Each
+/// context owns its DC so render threads never share one.
+pub const Context = *ContextData;
+
+pub const ContextData = struct {
+    glrc: HGLRC,
+    drawable: Drawable,
+};
+
+/// Process-wide WGL state: the wglCreateContextAttribsARB entry point.
+pub const Device = struct {
+    /// Window used only to load wglCreateContextAttribsARB.
+    drawable: Drawable,
+    create_context_attribs: CreateContextAttribsFn,
+
+    pub fn init() Error!Device {
+        const drawable = try Drawable.init();
+        errdefer drawable.deinit();
 
         // wglCreateContextAttribsARB can only be looked up while some
         // context is current, so make a throwaway legacy one.
-        const legacy = wglCreateContext(hdc) orelse return error.ContextCreateFailed;
+        const legacy = wglCreateContext(drawable.hdc) orelse return error.ContextCreateFailed;
         defer _ = wglDeleteContext(legacy);
-        if (wglMakeCurrent(hdc, legacy) == 0) return error.MakeCurrentFailed;
+        if (wglMakeCurrent(drawable.hdc, legacy) == 0) return error.MakeCurrentFailed;
         defer _ = wglMakeCurrent(null, null);
 
         const proc = wglGetProcAddress("wglCreateContextAttribsARB") orelse
             return error.MissingCreateContextAttribs;
 
         return .{
-            .hwnd = hwnd,
-            .hdc = hdc,
+            .drawable = drawable,
             .create_context_attribs = @ptrCast(proc),
         };
     }
 
     pub fn deinit(self: *Device) void {
-        _ = ReleaseDC(self.hwnd, self.hdc);
-        _ = DestroyWindow(self.hwnd);
+        self.drawable.deinit();
     }
 
-    /// Create an OpenGL core profile context of at least major.minor.
+    /// Create an OpenGL core profile context of at least major.minor,
+    /// with its own hidden window and DC.
+    ///
+    /// Must be called on the thread that will later call destroyContext:
+    /// the hidden window belongs to the thread that created it.
     pub fn createContext(self: *const Device, major: c_int, minor: c_int) Error!Context {
+        const drawable = try Drawable.init();
+        errdefer drawable.deinit();
+
         const attribs = [_:0]c_int{
             WGL_CONTEXT_MAJOR_VERSION_ARB, major,
             WGL_CONTEXT_MINOR_VERSION_ARB, minor,
             WGL_CONTEXT_PROFILE_MASK_ARB,  WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
         };
-        const ctx = self.create_context_attribs(self.hdc, null, &attribs) orelse {
+        const glrc = self.create_context_attribs(drawable.hdc, null, &attribs) orelse {
             log.warn("wglCreateContextAttribsARB failed for GL {d}.{d}", .{ major, minor });
             return error.ContextCreateFailed;
         };
-        return @ptrCast(ctx);
+        errdefer _ = wglDeleteContext(glrc);
+
+        const data = std.heap.page_allocator.create(ContextData) catch
+            return error.ContextCreateFailed;
+        data.* = .{ .glrc = glrc, .drawable = drawable };
+        return data;
     }
 
     pub fn destroyContext(self: *const Device, ctx: Context) void {
         _ = self;
-        _ = wglDeleteContext(@ptrCast(ctx));
+        _ = wglDeleteContext(ctx.glrc);
+        ctx.drawable.deinit();
+        std.heap.page_allocator.destroy(ctx);
     }
 
     pub fn makeCurrent(self: *const Device, ctx: Context) Error!void {
-        if (wglMakeCurrent(self.hdc, @ptrCast(ctx)) == 0) return error.MakeCurrentFailed;
+        _ = self;
+        if (wglMakeCurrent(ctx.drawable.hdc, ctx.glrc) == 0) return error.MakeCurrentFailed;
     }
 
     pub fn releaseCurrent(self: *const Device) void {

@@ -1172,7 +1172,12 @@ const Subprocess = struct {
         if (command.pid) |pid| {
             switch (builtin.target.os.tag) {
                 .windows => {
-                    if (windows.exp.kernel32.TerminateProcess(pid, 0) == windows.FALSE) {
+                    // Kill the whole tree through the job object when we
+                    // have one, so grandchildren (a shell's children, ssh,
+                    // ...) do not outlive the terminal.
+                    if (command.job != null) {
+                        command.killTree();
+                    } else if (windows.exp.kernel32.TerminateProcess(pid, 0) == windows.FALSE) {
                         return windows.unexpectedError(windows.GetLastError());
                     }
 

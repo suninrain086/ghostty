@@ -64,6 +64,34 @@ pub const STARTUPINFOEX = extern struct {
     lpAttributeList: LPPROC_THREAD_ATTRIBUTE_LIST,
 };
 
+pub const JOBOBJECT_BASIC_LIMIT_INFORMATION = extern struct {
+    PerProcessUserTimeLimit: i64,
+    PerJobUserTimeLimit: i64,
+    LimitFlags: DWORD,
+    MinimumWorkingSetSize: SIZE_T,
+    MaximumWorkingSetSize: SIZE_T,
+    ActiveProcessLimit: DWORD,
+    Affinity: ULONG_PTR,
+    PriorityClass: DWORD,
+    SchedulingClass: DWORD,
+};
+pub const IO_COUNTERS = extern struct {
+    ReadOperationCount: u64,
+    WriteOperationCount: u64,
+    OtherOperationCount: u64,
+    ReadTransferCount: u64,
+    WriteTransferCount: u64,
+    OtherTransferCount: u64,
+};
+pub const JOBOBJECT_EXTENDED_LIMIT_INFORMATION = extern struct {
+    BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION,
+    IoInfo: IO_COUNTERS,
+    ProcessMemoryLimit: SIZE_T,
+    JobMemoryLimit: SIZE_T,
+    PeakProcessMemoryUsed: SIZE_T,
+    PeakJobMemoryUsed: SIZE_T,
+};
+
 // Well-known constant values
 pub const INFINITE = 4294967295;
 pub const INVALID_HANDLE_VALUE = windows.INVALID_HANDLE_VALUE;
@@ -72,7 +100,11 @@ pub const FALSE: windows.BOOL = .fromBool(false);
 pub const TRUE: windows.BOOL = .fromBool(true);
 
 // Bit-field and enum constant values
+pub const CREATE_SUSPENDED = 0x00000004;
 pub const CREATE_UNICODE_ENVIRONMENT = 0x00000400;
+/// JOBOBJECTINFOCLASS value for JOBOBJECT_EXTENDED_LIMIT_INFORMATION.
+pub const JobObjectExtendedLimitInformation = 9;
+pub const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
 pub const DELETE = 0x00010000;
 pub const ERROR_SUCCESS = 0;
 pub const EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
@@ -256,6 +288,27 @@ pub const exp = struct {
             hProcess: HANDLE,
             uExitCode: UINT,
         ) callconv(.winapi) BOOL;
+        pub extern "kernel32" fn CreateJobObjectW(
+            lpJobAttributes: ?*SECURITY_ATTRIBUTES,
+            lpName: ?LPCWSTR,
+        ) callconv(.winapi) ?HANDLE;
+        pub extern "kernel32" fn SetInformationJobObject(
+            hJob: HANDLE,
+            JobObjectInformationClass: c_int,
+            lpJobObjectInformation: LPVOID,
+            cbJobObjectInformationLength: DWORD,
+        ) callconv(.winapi) BOOL;
+        pub extern "kernel32" fn AssignProcessToJobObject(
+            hJob: HANDLE,
+            hProcess: HANDLE,
+        ) callconv(.winapi) BOOL;
+        pub extern "kernel32" fn TerminateJobObject(
+            hJob: HANDLE,
+            uExitCode: UINT,
+        ) callconv(.winapi) BOOL;
+        pub extern "kernel32" fn ResumeThread(
+            hThread: HANDLE,
+        ) callconv(.winapi) DWORD;
         pub extern "kernel32" fn WriteFile(
             hFile: HANDLE,
             lpBuffer: *const anyopaque,

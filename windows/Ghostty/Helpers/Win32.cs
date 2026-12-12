@@ -43,6 +43,58 @@ internal static unsafe partial class Win32
     [LibraryImport("user32.dll")]
     public static partial int ToUnicodeEx(uint vk, uint scanCode, byte* keyState, char* buf, int bufLen, uint flags, nint hkl);
 
+    [LibraryImport("user32.dll")]
+    public static partial uint GetDpiForWindow(nint hwnd);
+
+    /// The window's scale factor (1.0 at 96 DPI).
+    public static double ScaleFor(nint hwnd)
+    {
+        uint dpi = GetDpiForWindow(hwnd);
+        return dpi == 0 ? 1.0 : dpi / 96.0;
+    }
+
+    public const uint MB_OK = 0x00000000;
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool MessageBeep(uint type);
+
+    [LibraryImport("user32.dll")]
+    public static partial nint GetForegroundWindow();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FLASHWINFO
+    {
+        public uint cbSize;
+        public nint hwnd;
+        public uint dwFlags;
+        public uint uCount;
+        public uint dwTimeout;
+    }
+
+    private const uint FLASHW_TRAY = 0x2;
+    private const uint FLASHW_TIMERNOFG = 0xC;
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool FlashWindowEx(FLASHWINFO* info);
+
+    /// Flash the taskbar button until the window comes to the foreground.
+    /// Does nothing when it is already in front.
+    public static void FlashUntilForeground(nint hwnd)
+    {
+        if (GetForegroundWindow() == hwnd) return;
+        var info = new FLASHWINFO
+        {
+            cbSize = (uint)sizeof(FLASHWINFO),
+            hwnd = hwnd,
+            dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG,
+            uCount = 0,
+            dwTimeout = 0,
+        };
+        FlashWindowEx(&info);
+    }
+
     public static bool IsDown(int vk) => (GetKeyState(vk) & 0x8000) != 0;
 
     public static bool IsToggled(int vk) => (GetKeyState(vk) & 1) != 0;

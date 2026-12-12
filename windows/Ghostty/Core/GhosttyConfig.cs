@@ -1,0 +1,126 @@
+using System.Runtime.InteropServices;
+using Ghostty.Helpers;
+
+namespace Ghostty.Core;
+
+/// An owned libghostty config handle plus typed accessors for the values
+/// the host reads. Plays the role of Ghostty.Config in the macOS host.
+internal sealed unsafe class GhosttyConfig : IDisposable
+{
+    public nint Handle { get; private set; }
+
+    /// Diagnostics from loading (bad keys, bad values, missing files).
+    public IReadOnlyList<string> Diagnostics { get; }
+
+    private GhosttyConfig(nint handle)
+    {
+        Handle = handle;
+        var list = new List<string>();
+        uint n = Native.ghostty_config_diagnostics_count(handle);
+        for (uint i = 0; i < n; i++)
+        {
+            var d = Native.ghostty_config_get_diagnostic(handle, i);
+            var msg = Native.Utf8(d.Message);
+            if (!string.IsNullOrEmpty(msg)) list.Add(msg);
+        }
+        Diagnostics = list;
+    }
+
+    /// Load the default config files (and their config-file includes).
+    public static GhosttyConfig Load()
+    {
+        nint config = Native.ghostty_config_new();
+        if (config == 0) throw new InvalidOperationException("ghostty_config_new failed");
+        Native.ghostty_config_load_default_files(config);
+        Native.ghostty_config_load_recursive_files(config);
+        Native.ghostty_config_finalize(config);
+        var result = new GhosttyConfig(config);
+        foreach (var d in result.Diagnostics) Log.Info($"config: {d}");
+        return result;
+    }
+
+    /// Take ownership of a clone of a config libghostty owns (from a
+    /// config_change action, which is only valid during the callback).
+    public static GhosttyConfig CloneOf(nint config)
+    {
+        nint clone = Native.ghostty_config_clone(config);
+        if (clone == 0) throw new InvalidOperationException("ghostty_config_clone failed");
+        return new GhosttyConfig(clone);
+    }
+
+    /// Path of the main config file, creating it from the template if it
+    /// does not exist (what "Open Config" opens).
+    public static string? OpenPath()
+    {
+        var s = Native.ghostty_config_open_path();
+        try
+        {
+            if (s.Ptr == null || s.Len == 0) return null;
+            return System.Text.Encoding.UTF8.GetString(s.Ptr, checked((int)s.Len));
+        }
+        finally
+        {
+            Native.ghostty_string_free(s);
+        }
+    }
+
+    public bool GetBool(string key, bool fallback)
+    {
+        byte v = 0;
+        return Get(key, &v) ? v != 0 : fallback;
+    }
+
+    public uint GetUInt(string key, uint fallback)
+    {
+        uint v = 0;
+        return Get(key, &v) ? v : fallback;
+    }
+
+    public string? GetString(string key)
+    {
+        byte* v = null;
+        return Get(key, &v) ? Native.Utf8(v) : null;
+    }
+
+    private bool Get(string key, void* ptr)
+    {
+        if (Handle == 0) return false;
+        int len = System.Text.Encoding.UTF8.GetByteCount(key);
+        byte* buf = stackalloc byte[len + 1];
+        System.Text.Encoding.UTF8.GetBytes(key, new Span<byte>(buf, len));
+        buf[len] = 0;
+        return Native.ghostty_config_get(Handle, ptr, buf, (nuint)len);
+    }
+
+    // Typed views of the values the host uses. Keys match the config
+    // reference; packed-struct flags are returned as bits in field order.
+
+    [Flags]
+    public enum BellFeatures : uint
+    {
+        System = 1 << 0,
+        Audio = 1 << 1,
+        Attention = 1 << 2,
+        Title = 1 << 3,
+        Border = 1 << 4,
+    }
+
+    public BellFeatures Bell =>
+        (BellFeatures)GetUInt("bell-features", (uint)(BellFeatures.Attention | BellFeatures.Title));
+
+    /// Exits faster than this count as abnormal (shown as an error).
+    public TimeSpan AbnormalExitRuntime =>
+        TimeSpan.FromMilliseconds(GetUInt("abnormal-command-exit-runtime", 250));
+
+    public bool MouseHideWhileTyping => GetBool("mouse-hide-while-typing", false);
+
+    /// "true", "false", "never" or "always"; see confirm-close-surface.
+    public string ConfirmCloseSurface => GetString("confirm-close-surface") ?? "true";
+
+    public void Dispose()
+    {
+        if (Handle == 0) return;
+        Native.ghostty_config_free(Handle);
+        Handle = 0;
+    }
+}

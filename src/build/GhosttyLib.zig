@@ -95,7 +95,11 @@ pub fn initShared(
             .optimize = deps.config.optimize,
             .strip = deps.config.strip,
             .omit_frame_pointer = deps.config.omitFramePointer(),
-            .unwind_tables = if (deps.config.strip) .none else .sync,
+            // Windows x64 cannot do without unwind tables: SEH needs
+            // them, and the mingw runtime we link (winpthreads) uses
+            // .seh_handler, which fails to assemble without them.
+            .unwind_tables = if (deps.config.strip and
+                deps.config.target.result.os.tag != .windows) .none else .sync,
         }),
 
         // Fails on self-hosted x86_64

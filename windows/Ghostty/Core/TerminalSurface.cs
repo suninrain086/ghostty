@@ -574,8 +574,33 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     /// characters: Unicode text injected by SendInput, the touch keyboard
     /// or some IMEs. Their text arrives through CharacterReceived, so they
     /// must not be marked handled (that suppresses CharacterReceived).
-    private static bool IsTextOnlyKey(KeyRoutedEventArgs e) =>
-        (int)e.Key is Win32.VK_PROCESSKEY or Win32.VK_PACKET or 0xFF;
+    ///
+    /// Unicode text injected with SendInput (touch keyboard, remote and
+    /// automation tools) can also arrive as an ordinary printable virtual
+    /// key with scancode 0 and without the Shift state that produced it.
+    /// Computing text from the keyboard state would then turn "&" into
+    /// "7", so printable keys with no scancode are text-only too.
+    ///
+    /// A key with Ctrl or Alt down is a command (Ctrl+C), never plain
+    /// text, so it always goes through the normal key path.
+    private static bool IsTextOnlyKey(KeyRoutedEventArgs e)
+    {
+        int vk = (int)e.Key;
+        if (vk is Win32.VK_PROCESSKEY or Win32.VK_PACKET or 0xFF) return true;
+        if (e.KeyStatus.ScanCode != 0 || !IsPrintableVk(vk)) return false;
+        return !Win32.IsDown(Win32.VK_CONTROL) && !Win32.IsDown(Win32.VK_MENU);
+    }
+
+    /// Virtual keys that type a character: space, digits, letters, numpad
+    /// digits and operators, and the OEM punctuation keys.
+    private static bool IsPrintableVk(int vk) =>
+        vk == 0x20 ||
+        vk is >= 0x30 and <= 0x39 ||
+        vk is >= 0x41 and <= 0x5A ||
+        vk is >= 0x60 and <= 0x6F ||
+        vk is >= 0xBA and <= 0xC0 ||
+        vk is >= 0xDB and <= 0xDF ||
+        vk == 0xE2;
 
     private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {

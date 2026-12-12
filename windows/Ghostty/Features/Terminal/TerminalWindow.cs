@@ -21,6 +21,8 @@ internal sealed class TerminalWindow : Window
     private string _title = "Ghostty";
     private bool _closeConfirmed;
     private bool _confirmShowing;
+    private bool _closed;
+    private bool _bellMarked;
 
     public TerminalWindow()
     {
@@ -35,7 +37,9 @@ internal sealed class TerminalWindow : Window
         _surface = new TerminalSurface { WindowHandle = _hwnd };
         _surface.TitleChanged += t =>
         {
+            if (_closed) return;
             _title = string.IsNullOrEmpty(t) ? "Ghostty" : t;
+            _bellMarked = false;
             Title = _title;
         };
         _surface.CloseRequested += OnSurfaceCloseRequested;
@@ -81,14 +85,22 @@ internal sealed class TerminalWindow : Window
 
         Activated += (_, e) =>
         {
+            // WinUI can still deliver activation changes to a window that
+            // has just closed, and touching its properties then throws.
+            if (_closed) return;
             bool active = e.WindowActivationState != WindowActivationState.Deactivated;
             GhosttyApp.Current?.SetFocus(active);
             // The bell marks the title; clear it once the user is back.
-            if (active && Title != _title) Title = _title;
+            if (active && _bellMarked)
+            {
+                _bellMarked = false;
+                Title = _title;
+            }
         };
         AppWindow.Closing += OnClosing;
         Closed += (_, _) =>
         {
+            _closed = true;
             Log.Info("window closed");
             _surface.Close();
         };
@@ -159,7 +171,10 @@ internal sealed class TerminalWindow : Window
 
         // title: mark the title so a background window shows it rang.
         if (features.HasFlag(GhosttyConfig.BellFeatures.Title) && !IsForeground())
+        {
+            _bellMarked = true;
             Title = "🔔 " + _title;
+        }
 
         // system / audio: Ghostty has no bundled sound on Windows yet, so
         // both use the system's default beep.

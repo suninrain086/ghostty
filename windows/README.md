@@ -5,22 +5,25 @@ same role as the Swift app in `macos/`: libghostty owns the terminal, and
 this host owns windows, input and the UI. See [PLAN.md](PLAN.md) for the
 technical plan and milestones.
 
-## Status: M0
+## Status: M1 in progress
 
-One window, one terminal:
+Windows, each with one terminal:
 
-- cmd.exe runs through ConPTY. Output renders, including CJK and color emoji.
-- Keyboard input works, including Ctrl+C. Text with no physical key behind it
-  (CJK, accented letters, emoji, touch keyboard) also works.
-- Mouse selection, the wheel and resize work. The window title follows the
-  shell.
-- Copy and paste go through the Windows clipboard. Unsafe pastes and OSC 52
-  reads are denied, because there is no confirmation dialog yet.
-- Closing the window, or running `exit`, shuts down cleanly with exit code 0.
+- The default shell is PowerShell (pwsh, then Windows PowerShell, then
+  cmd.exe). Output renders, including CJK and color emoji.
+- Frames go straight to the screen on the GPU (WGL_NV_DX_interop2 into a
+  DXGI swap chain in a SwapChainPanel). If interop is not available they go
+  through a CPU copy instead.
+- Keyboard input works, including Ctrl+C, and text with no physical key
+  behind it (CJK, emoji, touch keyboard, SendInput).
+- Mouse selection, the wheel, cursor shapes and link hover work.
+- Unsafe pastes and program clipboard access ask first. Closing a window
+  with a running program asks first. Closing a terminal kills its whole
+  process tree.
+- Config errors show in a window. The config can be reloaded live.
+- Bell (taskbar flash, title marker) and a child-exited banner.
 
-Not done yet (see PLAN.md M1): GPU presentation (frames still go through a
-CPU copy), TSF/IME preedit, the clipboard confirmation dialog, mouse cursor
-shapes, tabs and splits.
+Not done yet (see PLAN.md): TSF/IME preedit, tabs, splits.
 
 ## Build
 
@@ -44,8 +47,16 @@ Options:
 - `-SkipZig` reuses the last libghostty build.
 - `-Configuration Release -Publish` makes a self-contained folder under `publish\`.
 
-Set `GHOSTTY_WIN_LOG=<file>` to write the host log to a file. Set
-`GHOSTTY_LOG=stderr` for libghostty's own log.
+Use Release for daily use: Debug libghostty is much slower.
+
+Environment variables for debugging:
+
+| Variable | Effect |
+| --- | --- |
+| `GHOSTTY_WIN_LOG=<file>` | Write the host log to a file |
+| `GHOSTTY_LOG=stderr` | libghostty's own log on stderr |
+| `GHOSTTY_WIN_FPS=1` | Log the presented frame rate |
+| `GHOSTTY_WIN_CPU_PRESENT=1` | Force the CPU presentation path |
 
 ## Layout
 

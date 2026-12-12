@@ -55,9 +55,18 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     /// (null) a link.
     public event Action<string?>? LinkHovered;
 
-    /// The window that hosts this surface. libghostty does not draw to it
-    /// in M0, but the surface config requires one.
+    /// GPU presentation: libghostty's render thread presents into a DXGI
+    /// swap chain attached to this panel. Null when interop is not
+    /// available; then frames come through the CPU path into _image.
+    private SwapChainPanel? _panel;
+
+    /// The window that hosts this surface. libghostty does not draw to it,
+    /// but the surface config requires one.
     public nint WindowHandle { get; set; }
+
+    /// True when frames are presented by the GPU (swap chain), false when
+    /// they are copied through the CPU.
+    public bool GpuPresentation => _panel is not null;
 
     /// The libghostty surface handle, or 0 before load and after close.
     public nint Handle => _surface;
@@ -113,13 +122,88 @@ internal sealed unsafe partial class TerminalSurface : UserControl
             return;
         }
 
-        Log.Info($"surface created scale={_scale:0.00}");
+        AttachSwapChain();
+        Log.Info($"surface created scale={_scale:0.00} gpu={GpuPresentation}");
         Native.ghostty_surface_set_content_scale(_surface, _scale, _scale);
         UpdateSize();
         Focus(FocusState.Programmatic);
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e) => Close();
+
+    // ISwapChainPanelNative (microsoft.ui.xaml.media.dxinterop.h), WinUI 3.
+    private static readonly Guid IID_ISwapChainPanelNative = new("63aad0b8-7c24-40ff-85a8-640d944cc325");
+    // IDXGISwapChain2, for SetMatrixTransform.
+    private static readonly Guid IID_IDXGISwapChain2 = new("a8be2ac4-199f-4946-b331-79599fb98de7");
+
+    /// If libghostty presents through a swap chain, show it in a
+    /// SwapChainPanel instead of the CPU image.
+    private void AttachSwapChain()
+    {
+        nint swapChain = Native.ghostty_surface_swap_chain(_surface);
+        if (swapChain == 0) return;
+
+        var panel = new SwapChainPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            IsHitTestVisible = false,
+        };
+        nint unk = ((WinRT.IWinRTObject)panel).NativeObject.ThisPtr;
+        var iid = IID_ISwapChainPanelNative;
+        if (Marshal.QueryInterface(unk, in iid, out nint native) != 0)
+        {
+            Log.Info("SwapChainPanel has no ISwapChainPanelNative; using CPU frames");
+            return;
+        }
+        try
+        {
+            // ISwapChainPanelNative::SetSwapChain is vtable slot 3.
+            var setSwapChain = (delegate* unmanaged[Stdcall]<nint, nint, int>)(*(void***)native)[3];
+            int hr = setSwapChain(native, swapChain);
+            if (hr < 0)
+            {
+                Log.Info($"SetSwapChain failed hr=0x{hr:x8}; using CPU frames");
+                return;
+            }
+        }
+        finally
+        {
+            Marshal.Release(native);
+        }
+
+        _panel = panel;
+        _panel.CompositionScaleChanged += (_, _) => ApplySwapChainScale();
+        Content = _panel;
+        ApplySwapChainScale();
+    }
+
+    /// The swap chain is in physical pixels but the panel lays it out in
+    /// DIPs, so scale it down by the composition scale (per the
+    /// SwapChainPanel docs) or it shows up enlarged.
+    private void ApplySwapChainScale()
+    {
+        if (_panel is null || _surface == 0) return;
+        nint swapChain = Native.ghostty_surface_swap_chain(_surface);
+        if (swapChain == 0) return;
+        var iid = IID_IDXGISwapChain2;
+        if (Marshal.QueryInterface(swapChain, in iid, out nint sc2) != 0) return;
+        try
+        {
+            float* m = stackalloc float[6];
+            m[0] = 1f / _panel.CompositionScaleX; m[1] = 0;
+            m[2] = 0; m[3] = 1f / _panel.CompositionScaleY;
+            m[4] = 0; m[5] = 0;
+            // IDXGISwapChain2::SetMatrixTransform is vtable slot 34.
+            var setMatrix = (delegate* unmanaged[Stdcall]<nint, float*, int>)(*(void***)sc2)[34];
+            int hr = setMatrix(sc2, m);
+            if (hr < 0) Log.Info($"SetMatrixTransform failed hr=0x{hr:x8}");
+        }
+        finally
+        {
+            Marshal.Release(sc2);
+        }
+    }
 
     /// Free the libghostty surface. Safe to call more than once.
     public void Close()
@@ -298,6 +382,7 @@ internal sealed unsafe partial class TerminalSurface : UserControl
 
     private void Present()
     {
+        if (FrameStats.Enabled) FrameStats.Count();
         if (_surface == 0) return;
         Native.Frame f;
         if (!Native.ghostty_surface_take_frame(_surface, &f)) return;

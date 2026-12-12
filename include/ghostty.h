@@ -1233,6 +1233,9 @@ GHOSTTY_API void ghostty_surface_set_occlusion(ghostty_surface_t, bool);
 GHOSTTY_API void ghostty_surface_set_size(ghostty_surface_t, uint32_t, uint32_t);
 GHOSTTY_API bool ghostty_surface_take_frame(ghostty_surface_t, ghostty_frame_s*);
 GHOSTTY_API void ghostty_surface_free_frame(ghostty_surface_t, ghostty_frame_s*);
+// Windows: the IDXGISwapChain1 the surface presents into, or NULL when GPU
+// presentation is unavailable (pull CPU frames instead). Borrowed.
+GHOSTTY_API void* GHOSTTY_NULLABLE ghostty_surface_swap_chain(ghostty_surface_t);
 GHOSTTY_API ghostty_surface_size_s ghostty_surface_size(ghostty_surface_t);
 GHOSTTY_API uint64_t ghostty_surface_foreground_pid(ghostty_surface_t);
 GHOSTTY_API ghostty_string_s ghostty_surface_tty_name(ghostty_surface_t);

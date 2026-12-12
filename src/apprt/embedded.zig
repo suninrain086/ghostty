@@ -2179,6 +2179,17 @@ pub const CAPI = struct {
         return true;
     }
 
+    /// The IDXGISwapChain1 the surface presents into on Windows, or null
+    /// when GPU presentation is unavailable (the host then pulls CPU
+    /// frames with ghostty_surface_take_frame). Created with the surface;
+    /// the host attaches it to its UI (for example
+    /// ISwapChainPanelNative::SetSwapChain). Borrowed: do not release it.
+    export fn ghostty_surface_swap_chain(surface: *Surface) ?*anyopaque {
+        const Api = renderer.Renderer.API;
+        if (comptime !@hasDecl(Api, "swapChain")) return null;
+        return surface.core_surface.renderer.api.swapChain();
+    }
+
     /// Free a frame returned by ghostty_surface_take_frame.
     export fn ghostty_surface_free_frame(surface: *Surface, frame: *Frame) void {
         const ExportedFrame = renderer.Renderer.ExportedFrame;

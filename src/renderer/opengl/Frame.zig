@@ -60,6 +60,13 @@ pub fn complete(self: *const Self, sync: bool) void {
     // If there are any GL errors, consider the frame unhealthy.
     const health: Health = if (gl.errors.getError()) .healthy else |_| .unhealthy;
 
+    // Windows with GPU presentation: present straight into the swap
+    // chain the apprt attached. Nothing to export or redraw.
+    if (health == .healthy and self.renderer.api.presentDirect(self.target.*)) {
+        self.renderer.frameCompleted(health);
+        return;
+    }
+
     // If the frame is healthy, draw it to an ExportedFrame
     // Then sync before exporting and pushing to the present queue.
     // The apprt pulls from this queue in its snapshot handler.

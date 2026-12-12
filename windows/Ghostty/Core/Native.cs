@@ -491,6 +491,10 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)]
     public static partial void ghostty_surface_free_frame(nint surface, Frame* frame);
 
+    /// IDXGISwapChain1* (borrowed) or 0 when GPU presentation is off.
+    [LibraryImport(Lib)]
+    public static partial nint ghostty_surface_swap_chain(nint surface);
+
     [LibraryImport(Lib)]
     [return: MarshalAs(UnmanagedType.U1)]
     public static partial bool ghostty_surface_key(nint surface, InputKey key);

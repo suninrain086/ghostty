@@ -102,6 +102,12 @@ internal static unsafe partial class Win32
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool ClientToScreen(nint hwnd, ref POINT point);
 
+    /// The pointer position in physical screen pixels (the app is
+    /// per-monitor DPI aware).
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool GetCursorPos(out POINT point);
+
     public static bool IsDown(int vk) => (GetKeyState(vk) & 0x8000) != 0;
 
     public static bool IsToggled(int vk) => (GetKeyState(vk) & 1) != 0;

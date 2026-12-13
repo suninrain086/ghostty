@@ -435,31 +435,21 @@ internal sealed partial class TerminalWindow
 
     /// The right-click menu on a tab, matching the macOS tab menu: close
     /// variants, move to a new window, title and color.
-    public void AttachContextMenu(TerminalTab tab)
+    /// Called by TerminalTab on a right click. The menu is built fresh each
+    /// time (an empty MenuFlyout never opens, so filling it in Opening is
+    /// too late), and by the window the tab is in now.
+    public void ShowTabMenu(TerminalTab tab, MenuFlyout menu, Windows.Foundation.Point at)
     {
-        // Built fresh on each right click (an empty MenuFlyout never opens,
-        // so filling it in Opening is too late). TabViewItem does not raise
-        // ContextRequested in the title bar area, so use RightTapped.
-        var menu = new MenuFlyout();
-        menu.Opened += (_, _) => _menuOpen = true;
-        menu.Closed += (_, _) =>
-        {
-            _menuOpen = false;
-            FocusSelected();
-        };
-        tab.Item.RightTapped += (_, e) =>
-        {
-            if (e.Handled) return;
-            e.Handled = true;
-            FillContextMenu(menu, tab);
-            _menuOpen = true;
-            menu.ShowAt(tab.Item, e.GetPosition(tab.Item));
-        };
+        FillContextMenu(menu, tab);
+        _menuOpen = true;
+        menu.ShowAt(tab.Item, at);
     }
 
-    /// Strip items that already have the menu handler, so a tab that
-    /// moves between windows gets it once. Shared by all windows.
-    private static readonly HashSet<TabViewItem> _menus = [];
+    public void OnTabMenuClosed()
+    {
+        _menuOpen = false;
+        FocusSelected();
+    }
 
     /// True while a tab menu is open: clicking a tab focuses it, and
     /// handing focus back to the terminal then would close the menu.

@@ -107,6 +107,21 @@ internal sealed class TerminalTab
             Tag = this,
             IsClosable = true,
         };
+
+        // The tab's right-click menu. TabViewItem does not raise
+        // ContextRequested in the title bar area, so use RightTapped. The
+        // window the tab is in at the time fills and shows it.
+        // A new flyout each time: a flyout stays tied to the XamlRoot of the
+        // window it first opened in, and the tab may have moved since.
+        Item.RightTapped += (_, e) =>
+        {
+            if (e.Handled || Window is null) return;
+            e.Handled = true;
+            var menu = new MenuFlyout();
+            var window = Window;
+            menu.Closed += (_, _) => window.OnTabMenuClosed();
+            window.ShowTabMenu(this, menu, e.GetPosition(Item));
+        };
         UpdateTitle();
     }
 

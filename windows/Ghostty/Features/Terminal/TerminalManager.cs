@@ -115,17 +115,31 @@ internal sealed class TerminalManager
         return true;
     }
 
-    /// move_tab_to_new_window, or the tab menu item.
-    public void MoveTabToNewWindow(TerminalTab tab)
+    /// move_tab_to_new_window, the tab menu item, or a tab dragged out of
+    /// the strip (at gives the new window's top-left on screen).
+    public void MoveTabToNewWindow(TerminalTab tab, Windows.Graphics.PointInt32? at = null)
     {
         var source = tab.Window;
         if (source is null || source.Tabs.Count <= 1) return;
         source.RemoveTab(tab);
         var window = CreateWindow();
         AttachTab(window, tab, 0);
-        Cascade(window, source);
+        if (at is { } p)
+        {
+            var size = source.AppWindow.Size;
+            window.AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(p.X, p.Y, size.Width, size.Height));
+        }
+        else
+        {
+            Cascade(window, source);
+        }
         window.Activate();
     }
+
+    /// The topmost other window whose tab strip is under the screen point.
+    /// _windows is in most-recently-active order, a fair stand-in for z-order.
+    public TerminalWindow? WindowWithStripAt(int x, int y, TerminalWindow except) =>
+        _windows.FirstOrDefault(w => w != except && !w.IsClosed && w.StripContains(x, y));
 
     private static void Cascade(TerminalWindow window, TerminalWindow from)
     {

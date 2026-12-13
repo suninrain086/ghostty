@@ -55,8 +55,10 @@ internal sealed partial class TerminalWindow : Window
             VerticalAlignment = VerticalAlignment.Top,
             IsAddTabButtonVisible = true,
             CanReorderTabs = true,
+            // Drag to reorder. Dragging a tab out of the strip is handled in
+            // TabDroppedOutside: TabView's own tear-out (CanTearOutTabs) never
+            // starts a drag in this unpackaged app.
             CanDragTabs = true,
-            CanTearOutTabs = true,
             TabWidthMode = TabViewWidthMode.Equal,
             TabStripFooter = _dragRegion,
         };
@@ -67,10 +69,7 @@ internal sealed partial class TerminalWindow : Window
         };
         _tabView.SelectionChanged += (_, _) => OnSelectionChanged();
         _tabView.TabItemsChanged += (_, _) => OnTabsChanged();
-        _tabView.TabTearOutWindowRequested += OnTearOutWindowRequested;
-        _tabView.TabTearOutRequested += OnTearOutRequested;
-        _tabView.ExternalTornOutTabsDropping += (_, e) => e.AllowDrop = true;
-        _tabView.ExternalTornOutTabsDropped += OnExternalTabsDropped;
+        _tabView.TabDroppedOutside += OnTabDroppedOutside;
         // Clicking a tab moves keyboard focus to the strip; give it back
         // to the terminal so typing keeps working.
         _tabView.GotFocus += (_, e) =>
@@ -175,7 +174,6 @@ internal sealed partial class TerminalWindow : Window
     {
         index = Math.Clamp(index, 0, _tabView.TabItems.Count);
         tab.Attach(this, _hwnd);
-        if (_menus.Add(tab.Item)) AttachContextMenu(tab);
         tab.TitleChanged += OnTabTitleChanged;
         tab.SetSelected(false);
         if (tab.Content.Parent is Panel old) old.Children.Remove(tab.Content);
@@ -350,39 +348,63 @@ internal sealed partial class TerminalWindow : Window
     public void SetTerminalBackground(Windows.UI.Color color) => _host.Background = new SolidColorBrush(color);
 
     //---------------------------------------------------------------
-    // Tear-out and drop (TabView handles the drag itself)
+    // Dragging a tab out of the strip
 
-    private void OnTearOutWindowRequested(TabView sender, TabViewTabTearOutWindowRequestedEventArgs args)
+    /// A tab was dragged out of the strip and dropped. Over another
+    /// Ghostty window's title bar it joins that window's tabs; anywhere
+    /// else it becomes a window of its own at the drop point.
+    private void OnTabDroppedOutside(TabView sender, TabViewTabDroppedOutsideEventArgs args)
     {
-        var window = TerminalManager.Instance.CreateWindow();
-        args.NewWindowId = window.AppWindow.Id;
+        if (args.Tab.Tag is not TerminalTab tab) return;
+        Win32.GetCursorPos(out var pt);
+
+        var target = TerminalManager.Instance.WindowWithStripAt(pt.x, pt.y, except: this);
+        if (target is not null)
+        {
+            RemoveTab(tab);
+            target.AddTab(tab, target.StripIndexAt(pt.x), select: true);
+            target.Activate();
+            CloseIfEmpty();
+            return;
+        }
+
+        // A lone tab dropped outside just moves its window there.
+        if (_tabView.TabItems.Count <= 1)
+        {
+            AppWindow.Move(new Windows.Graphics.PointInt32(pt.x - 100, pt.y - 20));
+            return;
+        }
+        TerminalManager.Instance.MoveTabToNewWindow(tab, new Windows.Graphics.PointInt32(pt.x - 100, pt.y - 20));
     }
 
-    private void OnTearOutRequested(TabView sender, TabViewTabTearOutRequestedEventArgs args)
+    /// True if the screen point is over this window's tab strip.
+    public bool StripContains(int x, int y)
     {
-        var target = TerminalManager.Instance.FindWindow(args.NewWindowId);
-        if (target is null) return;
-        foreach (var item in args.Items.OfType<TabViewItem>())
-        {
-            if (item.Tag is not TerminalTab tab) continue;
-            tab.Window?.RemoveTab(tab);
-            target.AddTab(tab, target.Tabs.Count, select: true);
-        }
-        CloseIfEmpty();
+        if (_closed || _tabView.Visibility != Visibility.Visible) return false;
+        var pos = AppWindow.Position;
+        double s = Win32.ScaleFor(_hwnd);
+        var client = new Win32.POINT();
+        Win32.ClientToScreen(_hwnd, ref client);
+        double top = client.y, bottom = client.y + _tabView.ActualHeight * s;
+        double left = client.x, right = pos.X + AppWindow.Size.Width;
+        return x >= left && x < right && y >= top && y < bottom;
     }
 
-    private void OnExternalTabsDropped(TabView sender, TabViewExternalTornOutTabsDroppedEventArgs args)
+    /// The tab index a drop at screen x should insert at.
+    public int StripIndexAt(int x)
     {
-        int index = args.DropIndex;
-        foreach (var item in args.Items.OfType<TabViewItem>())
+        double s = Win32.ScaleFor(_hwnd);
+        var client = new Win32.POINT();
+        Win32.ClientToScreen(_hwnd, ref client);
+        double local = (x - client.x) / s;
+        int i = 0;
+        foreach (var item in _tabView.TabItems.OfType<TabViewItem>())
         {
-            if (item.Tag is not TerminalTab tab) continue;
-            var source = tab.Window;
-            source?.RemoveTab(tab);
-            AddTab(tab, index++, select: true);
-            source?.CloseIfEmpty();
+            var origin = item.TransformToVisual(_tabView).TransformPoint(new Windows.Foundation.Point(0, 0));
+            if (local < origin.X + item.ActualWidth / 2) return i;
+            i++;
         }
-        Activate();
+        return i;
     }
 
     /// A window whose tabs all moved elsewhere closes without asking.

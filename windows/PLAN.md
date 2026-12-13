@@ -163,10 +163,12 @@ windows/                     # 与 macos/ 平级
 
 标题栏 TabView、新建/关闭/移动/跳转标签、重命名、颜色、拖拽排序和拖出、多窗口、撤销关闭、退出确认、窗口状态恢复。
 
-**M2 进度（第一批）**：
+**M2 状态：功能已完成**（标题栏外观细节、后台标签停渲染的效果待日用中观察）。
 
-- 已实现并在本机实测：标题栏 TabView（单标签时按 `window-show-tab-bar = auto` 隐藏）；新建标签（继承工作目录）、Ctrl+Tab 切换、关闭确认；右键菜单（关闭/关闭其他/关闭右侧、移到新窗口、改标题、标签颜色）；改标签标题；关闭标签/窗口可撤销（`undo-timeout`，期间终端保持运行）；退出确认并保存窗口布局，下次启动恢复（`window-save-state`）。
-- 已实现、待实测：goto_tab/move_tab/goto_window、拖拽排序与拖出成新窗口（TabView tear-out）、标签颜色显示、`window-new-tab-position`、`window-close-tab-focus`、多个标签时后台标签停止渲染（occlusion）。
+- 本机实测通过：标题栏 TabView（`window-show-tab-bar` 的 auto/always）；新建标签（继承工作目录，`window-new-tab-position` 的 current/end）；Alt+数字、Ctrl+Tab 跳转（goto_tab 含 last 与循环）；Ctrl+Shift+PageUp/PageDown 移动标签（到边界停住）；goto_window；关闭确认与 `window-close-tab-focus`；右键菜单（关闭/关闭其他/关闭右侧、移到新窗口、改标题、标签颜色，颜色以圆点显示）；改标签标题；关闭标签/窗口可撤销（`undo-timeout`，期间终端保持运行）；退出确认并保存窗口布局，下次启动恢复（`window-save-state`）。
+- 拖拽：标签栏内拖动排序；拖到其他 Ghostty 窗口的标签栏上并入该窗口；拖到别处成为新窗口。TabView 自带的 tear-out（`CanTearOutTabs`）在这个非打包应用里不会启动拖拽，所以改用 `TabDroppedOutside` 自己处理。
+- 测试中修复：右键菜单要在 RightTapped 里现建现开（标题栏区域没有 ContextRequested；空菜单打不开；菜单绑定首次打开的窗口，标签换窗口后复用会崩溃）；Alt+F4 等关闭窗口现在也会进撤销栈。
+- 未做：后台标签停渲染（occlusion）已接上，但没有量化验证。
 - 实测发现：本机 Ctrl+Shift+W 被其他程序注册为全局热键，Ghostty 收不到；Ctrl+Shift+Z 被搜狗输入法占用（符号大全）。
 - 默认快捷键下 undo 在非 macOS 平台没有绑定，需要用户自行配置（例如 `keybind = ctrl+shift+z=undo` 会与搜狗冲突）。
 

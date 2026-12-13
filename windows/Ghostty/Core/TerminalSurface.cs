@@ -183,7 +183,15 @@ internal sealed unsafe partial class TerminalSurface : UserControl
 
         _panel = panel;
         _panel.CompositionScaleChanged += (_, _) => ApplySwapChainScale();
-        Content = _panel;
+        // The panel itself takes no input (IsHitTestVisible = false), so
+        // put it in a grid with a transparent background: that background
+        // is what makes this control a hit-test target for mouse and wheel
+        // events. Without it, pointer events over the terminal go nowhere.
+        Content = new Grid
+        {
+            Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            Children = { _panel },
+        };
         ApplySwapChainScale();
     }
 
@@ -803,12 +811,42 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     {
         if (_surface == 0) return;
         var props = e.GetCurrentPoint(this).Properties;
-        double delta = props.MouseWheelDelta / 120.0;
-        if (props.IsHorizontalMouseWheel)
-            Native.ghostty_surface_mouse_scroll(_surface, delta, 0, 0);
+        int raw = props.MouseWheelDelta;
+
+        // A mouse wheel moves in whole notches of 120. Precision touchpads
+        // and smooth-scrolling mice report smaller steps; for those, pass
+        // a pixel distance with the precision flag so scrolling is smooth
+        // instead of rounding every small step up to a whole line.
+        bool precision = raw % 120 != 0;
+        double delta;
+        int scrollMods = 0;
+        if (precision)
+        {
+            // Precision deltas are pixels in the core, in the surface's
+            // device pixels (it compares them against the cell height in
+            // pixels). Windows defines one notch (120) as three lines by
+            // default; convert to that many cell heights of pixels.
+            delta = raw / 120.0 * 3 * LineHeightDips() * _scale;
+            scrollMods = 1; // ScrollMods.precision
+        }
         else
-            Native.ghostty_surface_mouse_scroll(_surface, 0, delta, 0);
+        {
+            delta = raw / 120.0;
+        }
+
+        if (props.IsHorizontalMouseWheel)
+            Native.ghostty_surface_mouse_scroll(_surface, delta, 0, scrollMods);
+        else
+            Native.ghostty_surface_mouse_scroll(_surface, 0, delta, scrollMods);
         e.Handled = true;
+    }
+
+    /// The terminal's cell height in DIPs.
+    private double LineHeightDips()
+    {
+        if (_surface == 0) return 16;
+        var size = Native.ghostty_surface_size(_surface);
+        return size.CellHeightPx > 0 ? size.CellHeightPx / _scale : 16;
     }
 
     private static Native.MouseButton ButtonOf(PointerUpdateKind kind) => kind switch

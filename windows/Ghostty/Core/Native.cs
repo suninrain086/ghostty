@@ -286,6 +286,21 @@ internal static unsafe partial class Native
         public byte* Message;
     }
 
+    /// ghostty_surface_size_s (20 bytes).
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SurfaceSize
+    {
+        public ushort Columns;
+        public ushort Rows;
+        public uint WidthPx;
+        public uint HeightPx;
+        public uint CellWidthPx;
+        public uint CellHeightPx;
+    }
+
+    [LibraryImport(Lib)]
+    public static partial SurfaceSize ghostty_surface_size(nint surface);
+
     /// ghostty_string_s (24 bytes). Free with ghostty_string_free.
     [StructLayout(LayoutKind.Sequential)]
     public struct GhosttyString

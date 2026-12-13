@@ -95,6 +95,13 @@ internal static unsafe partial class Win32
         FlashWindowEx(&info);
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT { public int x, y; }
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool ClientToScreen(nint hwnd, ref POINT point);
+
     public static bool IsDown(int vk) => (GetKeyState(vk) & 0x8000) != 0;
 
     public static bool IsToggled(int vk) => (GetKeyState(vk) & 1) != 0;

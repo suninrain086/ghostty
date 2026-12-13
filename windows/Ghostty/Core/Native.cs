@@ -502,6 +502,15 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)]
     public static partial void ghostty_surface_text(nint surface, byte* text, nuint len);
 
+    /// Show (or with null, clear) the IME composition at the cursor.
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_preedit(nint surface, byte* text, nuint len);
+
+    /// Where the IME candidate window should go, in DIPs relative to the
+    /// surface: x is the cursor cell midpoint, y its bottom.
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_ime_point(nint surface, double* x, double* y, double* width, double* height);
+
     [LibraryImport(Lib)]
     [return: MarshalAs(UnmanagedType.U1)]
     public static partial bool ghostty_surface_mouse_button(nint surface, int state, MouseButton button, Mods mods);

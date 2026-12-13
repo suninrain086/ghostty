@@ -85,8 +85,16 @@ internal sealed unsafe partial class TerminalSurface : UserControl
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
         SizeChanged += (_, _) => UpdateSize();
-        GotFocus += (_, _) => SetFocus(true);
-        LostFocus += (_, _) => SetFocus(false);
+        GotFocus += (_, _) =>
+        {
+            SetFocus(true);
+            _ime?.FocusEnter();
+        };
+        LostFocus += (_, _) =>
+        {
+            _ime?.FocusLeave();
+            SetFocus(false);
+        };
 
         PreviewKeyDown += OnPreviewKeyDown;
         PreviewKeyUp += OnPreviewKeyUp;
@@ -126,6 +134,7 @@ internal sealed unsafe partial class TerminalSurface : UserControl
         Log.Info($"surface created scale={_scale:0.00} gpu={GpuPresentation}");
         Native.ghostty_surface_set_content_scale(_surface, _scale, _scale);
         UpdateSize();
+        CreateIme();
         Focus(FocusState.Programmatic);
     }
 
@@ -210,6 +219,8 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     {
         if (_surface == 0) return;
         if (XamlRoot is not null) XamlRoot.Changed -= OnXamlRootChanged;
+        _ime?.Dispose();
+        _ime = null;
         Native.ghostty_surface_free(_surface);
         _surface = 0;
         if (_self.IsAllocated) _self.Free();
@@ -260,7 +271,13 @@ internal sealed unsafe partial class TerminalSurface : UserControl
         switch (action.Tag)
         {
             case Native.ActionTag.Render:
-                OnUi(Present);
+                OnUi(() =>
+                {
+                    Present();
+                    // The cursor may have moved; keep the candidate
+                    // window on it while composing.
+                    _ime?.NotifyLayoutChanged();
+                });
                 return true;
 
             case Native.ActionTag.SetTitle:
@@ -667,6 +684,53 @@ internal sealed unsafe partial class TerminalSurface : UserControl
             Native.ghostty_surface_key(_surface, ev);
         }
         _keyHadText = true;
+    }
+
+    //---------------------------------------------------------------
+    // Input method
+
+    private ImeHost? _ime;
+
+    private void CreateIme()
+    {
+        try
+        {
+            _ime = new ImeHost(() => _surface, SurfaceScreenBounds, () => _scale, CommitImeText);
+        }
+        catch (Exception e)
+        {
+            // Without it typing still works; only IME composition is lost.
+            Log.Info($"IME unavailable: {e.Message}");
+        }
+    }
+
+    /// The surface's bounds on screen, in DIPs, for placing the IME
+    /// candidate window.
+    private Windows.Foundation.Rect SurfaceScreenBounds()
+    {
+        var origin = TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
+        var window = XamlRoot is null ? default : GetWindowClientOrigin();
+        return new Windows.Foundation.Rect(
+            window.X + origin.X,
+            window.Y + origin.Y,
+            ActualWidth,
+            ActualHeight);
+    }
+
+    /// The window client area's top-left on screen, in DIPs.
+    private Windows.Foundation.Point GetWindowClientOrigin()
+    {
+        var p = new Win32.POINT();
+        Win32.ClientToScreen(WindowHandle, ref p);
+        return new Windows.Foundation.Point(p.x / _scale, p.y / _scale);
+    }
+
+    private void CommitImeText(string text)
+    {
+        if (_surface == 0) return;
+        byte[] utf8 = Encoding.UTF8.GetBytes(text);
+        fixed (byte* p = utf8)
+            Native.ghostty_surface_text(_surface, p, (nuint)utf8.Length);
     }
 
     private void OnCharacterReceived(UIElement sender, CharacterReceivedRoutedEventArgs e)

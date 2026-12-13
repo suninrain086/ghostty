@@ -76,6 +76,13 @@ internal sealed unsafe class GhosttyConfig : IDisposable
         return Get(key, &v) ? v : fallback;
     }
 
+    public ulong GetULong(string key, ulong fallback)
+    {
+        ulong v = 0;
+        return Get(key, &v) ? v : fallback;
+    }
+
+    /// Strings and enums (returned by their tag name).
     public string? GetString(string key)
     {
         byte* v = null;
@@ -116,6 +123,22 @@ internal sealed unsafe class GhosttyConfig : IDisposable
 
     /// "true", "false", "never" or "always"; see confirm-close-surface.
     public string ConfirmCloseSurface => GetString("confirm-close-surface") ?? "true";
+
+    /// "always", "auto" (only with two or more tabs) or "never".
+    public string WindowShowTabBar => GetString("window-show-tab-bar") ?? "auto";
+
+    /// True to open new tabs at the end instead of after the current one.
+    public bool NewTabAtEnd => GetString("window-new-tab-position") == "end";
+
+    /// True to focus the tab on the left after closing the current one.
+    public bool CloseTabFocusLeft => GetString("window-close-tab-focus") == "left";
+
+    /// How long a closed tab or window can be brought back. Duration
+    /// values come back in milliseconds.
+    public TimeSpan UndoTimeout => TimeSpan.FromMilliseconds(GetULong("undo-timeout", 5000));
+
+    /// "default", "never" or "always"; see window-save-state.
+    public string WindowSaveState => GetString("window-save-state") ?? "default";
 
     public void Dispose()
     {

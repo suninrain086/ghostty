@@ -31,8 +31,9 @@ internal sealed unsafe partial class GhosttyApp : IDisposable
     /// libghostty keeps its own clone, so this copy is the host's.
     public GhosttyConfig Config { get; private set; }
 
-    /// Raised on the UI thread for app-targeted actions the host handles.
-    public event Action<Native.ActionTag>? AppAction;
+    /// Raised on the UI thread for app-level actions the host handles,
+    /// with the surface the keybind ran in (or 0).
+    public event Action<Native.ActionTag, nint>? AppAction;
 
     /// Raised on the UI thread after the app config changed (reload or
     /// conditional state change). Config holds the new value.
@@ -246,8 +247,21 @@ internal sealed unsafe partial class GhosttyApp : IDisposable
             case Native.ActionTag.Quit:
             case Native.ActionTag.NewWindow:
             case Native.ActionTag.CloseAllWindows:
-                self._dispatcher.TryEnqueue(() => self.AppAction?.Invoke(action.Tag));
+            {
+                nint from = target.Tag == Native.TARGET_SURFACE ? target.Surface : 0;
+                self._dispatcher.TryEnqueue(() => self.AppAction?.Invoke(action.Tag, from));
                 return true;
+            }
+
+            case Native.ActionTag.NewTab when target.Tag == Native.TARGET_APP:
+                self._dispatcher.TryEnqueue(() => self.AppAction?.Invoke(action.Tag, 0));
+                return true;
+
+            case Native.ActionTag.Undo when target.Tag == Native.TARGET_APP:
+                return Features.Terminal.TerminalManager.Instance.Undo();
+
+            case Native.ActionTag.Redo when target.Tag == Native.TARGET_APP:
+                return Features.Terminal.TerminalManager.Instance.Redo();
         }
 
         if (target.Tag == Native.TARGET_SURFACE)

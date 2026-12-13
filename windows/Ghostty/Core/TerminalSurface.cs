@@ -36,6 +36,9 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     /// CharacterReceived must not send it again.
     private bool _keyHadText;
 
+    /// Raised once the libghostty surface exists.
+    public event Action? Created;
+
     /// Raised on the UI thread when the title changes.
     public event Action<string>? TitleChanged;
 
@@ -61,8 +64,27 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     private SwapChainPanel? _panel;
 
     /// The window that hosts this surface. libghostty does not draw to it,
-    /// but the surface config requires one.
+    /// but the surface config requires one. Updated when the surface
+    /// moves to another window (the IME uses it to place candidates).
     public nint WindowHandle { get; set; }
+
+    /// How to create the libghostty surface: which surface to inherit the
+    /// working directory and font size from, and in what context. Read
+    /// once, when the control first loads.
+    public sealed class Options
+    {
+        public nint InheritFrom;
+        public int Context = Native.SURFACE_CONTEXT_WINDOW;
+        public string? WorkingDirectory;
+    }
+
+    private readonly Options? _options;
+
+    /// Actions for the surface's container (tab and window actions such
+    /// as goto_tab or close_tab). Called synchronously inside the tick; the
+    /// return value says whether the action was performed, so the handler
+    /// must decide that right away and defer any UI work.
+    public Func<Native.ActionValue, bool>? HostAction { get; set; }
 
     /// True when frames are presented by the GPU (swap chain), false when
     /// they are copied through the CPU.
@@ -71,8 +93,9 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     /// The libghostty surface handle, or 0 before load and after close.
     public nint Handle => _surface;
 
-    public TerminalSurface()
+    public TerminalSurface(Options? options = null)
     {
+        _options = options;
         Content = _image;
         IsTabStop = true;
         AllowFocusOnInteraction = true;
@@ -109,20 +132,48 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     //---------------------------------------------------------------
     // Lifetime
 
+    private XamlRoot? _root;
+
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        if (_surface != 0) return;
+        // Loaded fires again each time the surface is put back in a
+        // window: switching windows (tab moved, undo of a close) or after
+        // being held for undo. Keep the existing surface then.
+        _root = XamlRoot;
+        if (_root is not null) _root.Changed += OnXamlRootChanged;
+        if (_surface != 0)
+        {
+            OnScaleMaybeChanged();
+            UpdateSize();
+            return;
+        }
         _scale = XamlRoot?.RasterizationScale ?? 1.0;
-        if (XamlRoot is not null) XamlRoot.Changed += OnXamlRootChanged;
 
         _self = GCHandle.Alloc(this);
-        var config = Native.ghostty_surface_config_new();
+        var config = _options?.InheritFrom is nint src && src != 0 && FromHandle(src) is not null
+            ? Native.ghostty_surface_inherited_config(src, _options.Context)
+            : Native.ghostty_surface_config_new();
+        if (_options is not null) config.Context = _options.Context;
         config.PlatformTag = Native.PLATFORM_WINDOWS;
         config.PlatformHandle = WindowHandle;
         config.Userdata = GCHandle.ToIntPtr(_self);
         config.ScaleFactor = _scale;
 
-        _surface = Native.ghostty_surface_new(GhosttyApp.Instance.Handle, &config);
+        // libghostty copies the working directory during surface_new.
+        nint wd = 0;
+        if (_options?.WorkingDirectory is { Length: > 0 } dir)
+        {
+            wd = Marshal.StringToCoTaskMemUTF8(dir);
+            config.WorkingDirectory = (byte*)wd;
+        }
+        try
+        {
+            _surface = Native.ghostty_surface_new(GhosttyApp.Instance.Handle, &config);
+        }
+        finally
+        {
+            if (wd != 0) Marshal.FreeCoTaskMem(wd);
+        }
         if (_surface == 0)
         {
             _self.Free();
@@ -135,10 +186,39 @@ internal sealed unsafe partial class TerminalSurface : UserControl
         Native.ghostty_surface_set_content_scale(_surface, _scale, _scale);
         UpdateSize();
         CreateIme();
-        Focus(FocusState.Programmatic);
+        if (!_visible) Native.ghostty_surface_set_occlusion(_surface, false);
+        else Focus(FocusState.Programmatic);
+        Created?.Invoke();
     }
 
-    private void OnUnloaded(object sender, RoutedEventArgs e) => Close();
+    /// Unloading does not free the surface: a tab moving to another window
+    /// or a closed tab held for undo is unloaded but must keep running.
+    /// The owner calls Close() when the terminal is really gone.
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (_root is not null) _root.Changed -= OnXamlRootChanged;
+        _root = null;
+    }
+
+    /// Whether this surface is the one shown in its window. Background
+    /// tabs stay loaded (so their swap chains stay attached) but are
+    /// hidden; the renderer skips drawing them.
+    public void SetVisible(bool visible)
+    {
+        _visible = visible;
+        IsTabStop = visible;
+        if (_surface != 0) Native.ghostty_surface_set_occlusion(_surface, visible);
+    }
+
+    private bool _visible = true;
+
+    /// The surface's own title, as last set by the program.
+    public string Title { get; private set; } = "";
+
+    /// The working directory last reported by the shell (OSC 7), if any.
+    public string? Pwd { get; private set; }
+
+    public bool ProcessExited => _surface != 0 && Native.ghostty_surface_process_exited(_surface);
 
     // ISwapChainPanelNative (microsoft.ui.xaml.media.dxinterop.h), WinUI 3.
     private static readonly Guid IID_ISwapChainPanelNative = new("63aad0b8-7c24-40ff-85a8-640d944cc325");
@@ -226,7 +306,8 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     public void Close()
     {
         if (_surface == 0) return;
-        if (XamlRoot is not null) XamlRoot.Changed -= OnXamlRootChanged;
+        if (_root is not null) _root.Changed -= OnXamlRootChanged;
+        _root = null;
         _ime?.Dispose();
         _ime = null;
         Native.ghostty_surface_free(_surface);
@@ -249,9 +330,11 @@ internal sealed unsafe partial class TerminalSurface : UserControl
 
     internal void RaiseCloseRequested(bool processAlive) => CloseRequested?.Invoke(processAlive);
 
-    private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
+    private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => OnScaleMaybeChanged();
+
+    private void OnScaleMaybeChanged()
     {
-        double scale = sender.RasterizationScale;
+        double scale = XamlRoot?.RasterizationScale ?? _scale;
         if (scale == _scale || _surface == 0) return;
         _scale = scale;
         Native.ghostty_surface_set_content_scale(_surface, _scale, _scale);
@@ -261,6 +344,10 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     private void UpdateSize()
     {
         if (_surface == 0) return;
+        // A hidden (background) tab lays out at 0x0. Keep its last size so
+        // the terminal is not reflowed to one column; it gets the real size
+        // again when shown.
+        if (ActualWidth <= 0 || ActualHeight <= 0) return;
         uint w = (uint)Math.Max(1, Math.Round(ActualWidth * _scale));
         uint h = (uint)Math.Max(1, Math.Round(ActualHeight * _scale));
         Native.ghostty_surface_set_size(_surface, w, h);
@@ -291,7 +378,18 @@ internal sealed unsafe partial class TerminalSurface : UserControl
             case Native.ActionTag.SetTitle:
             {
                 var title = Native.Utf8(action.Payload<Native.ActionSetTitle>().Title) ?? "";
-                OnUi(() => TitleChanged?.Invoke(title));
+                OnUi(() =>
+                {
+                    Title = title;
+                    TitleChanged?.Invoke(title);
+                });
+                return true;
+            }
+
+            case Native.ActionTag.Pwd:
+            {
+                var pwd = Native.Utf8(action.Payload<Native.ActionPwd>().Pwd);
+                OnUi(() => Pwd = pwd);
                 return true;
             }
 
@@ -341,13 +439,8 @@ internal sealed unsafe partial class TerminalSurface : UserControl
                 return true;
             }
 
-            case Native.ActionTag.CloseWindow:
-            case Native.ActionTag.CloseTab:
-                OnUi(() => CloseRequested?.Invoke(false));
-                return true;
-
             default:
-                return false;
+                return HostAction?.Invoke(action) ?? false;
         }
     }
 

@@ -148,16 +148,27 @@ windows/                     # 与 macos/ 平级
 
 **完成标准**：用它替代 Windows Terminal 日常工作一天，中文输入、vim、tmux over ssh 无明显问题；4K 下滚动不掉帧。
 
-**M1 进度（第一批，已提交）**：
+**M1 状态：已完成**（除 Linux/macOS 构建验证外）。
 
 - 已完成并在本机实测：默认 shell 探测（pwsh → powershell → `%COMSPEC%`）；Job Object 关闭时清理整个子进程树；配置错误窗口与实时重载；粘贴/OSC 52 确认对话框（默认按钮为取消）；关闭确认；光标形状与鼠标隐藏；链接悬停显示 URL；响铃（任务栏闪烁、标题 🔔、提示音）；子进程退出提示条；跟随系统浅色/深色；多窗口；每个渲染上下文各用一个 WGL DC。
-- 测试中顺手修复：surface 目标的 `new_window` 打不开新窗口；`AppWindow.Resize` 按物理像素导致高 DPI 下窗口过小。
-- 未完成：GPU 直接显示、TSF 输入法；核心改动尚未在 Linux/macOS 上构建。
-- 待观察：曾有一次在锁屏/解锁前后点击关闭确认后，UI 线程卡在 `ghostty_surface_set_focus`，之后 5 次实测未复现。
+- GPU 直接显示：OpenGL 渲染后经 `WGL_NV_DX_interop2` 交给 DXGI 交换链，挂在 `SwapChainPanel` 上；interop 不可用时回退 CPU 路径（`GHOSTTY_WIN_CPU_PRESENT=1` 可强制）。最大化窗口大量输出时约 50 fps（CPU 路径约 13 fps）。
+- 输入法：基于 TSF（`CoreTextEditContext`）。微软拼音实测通过，组字拼音显示在终端光标处、候选窗跟随光标、空格上屏、Esc 取消；搜狗拼音同样可用，但它把拼音留在自己的候选窗里，不交给应用显示，这是该输入法的设计。
+- 鼠标：选择、点击、滚轮；触摸板/平滑滚动按像素精确滚动。
+- 测试中修复：Release 构建（Windows 必须保留 unwind tables）；渲染唤醒被按值复制导致大量输出时只有 1.7 fps；SendInput 注入的带 Shift 字符变成数字；GPU 路径下鼠标事件无命中目标；surface 目标的 `new_window` 打不开新窗口；高 DPI 下窗口尺寸按物理像素算错。
+- **决定：日文、韩文输入法放到项目最后统一验证**（本机只装了中文输入法，届时需要安装对应语言）。
+- 待验证：核心改动在 Linux/macOS 上的构建与功能（已推到 fork，待在两台机器上验证）。
+- 待观察：曾有一次在锁屏/解锁前后点击关闭确认后，UI 线程卡在 `ghostty_surface_set_focus`，之后 6 次实测未复现。
 
 ### M2 标签页与多窗口（约 2 周）
 
 标题栏 TabView、新建/关闭/移动/跳转标签、重命名、颜色、拖拽排序和拖出、多窗口、撤销关闭、退出确认、窗口状态恢复。
+
+**M2 进度（第一批）**：
+
+- 已实现并在本机实测：标题栏 TabView（单标签时按 `window-show-tab-bar = auto` 隐藏）；新建标签（继承工作目录）、Ctrl+Tab 切换、关闭确认；右键菜单（关闭/关闭其他/关闭右侧、移到新窗口、改标题、标签颜色）；改标签标题；关闭标签/窗口可撤销（`undo-timeout`，期间终端保持运行）；退出确认并保存窗口布局，下次启动恢复（`window-save-state`）。
+- 已实现、待实测：goto_tab/move_tab/goto_window、拖拽排序与拖出成新窗口（TabView tear-out）、标签颜色显示、`window-new-tab-position`、`window-close-tab-focus`、多个标签时后台标签停止渲染（occlusion）。
+- 实测发现：本机 Ctrl+Shift+W 被其他程序注册为全局热键，Ghostty 收不到；Ctrl+Shift+Z 被搜狗输入法占用（符号大全）。
+- 默认快捷键下 undo 在非 macOS 平台没有绑定，需要用户自行配置（例如 `keybind = ctrl+shift+z=undo` 会与搜狗冲突）。
 
 ### M3 分屏（约 1.5 周）
 

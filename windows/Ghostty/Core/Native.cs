@@ -344,6 +344,44 @@ internal static unsafe partial class Native
     public const int MOUSE_VISIBLE = 0;
     public const int MOUSE_HIDDEN = 1;
 
+    // ghostty_surface_context_e
+    public const int SURFACE_CONTEXT_WINDOW = 0;
+    public const int SURFACE_CONTEXT_TAB = 1;
+    public const int SURFACE_CONTEXT_SPLIT = 2;
+
+    // ghostty_action_goto_tab_e. Positive values are 1-based tab numbers.
+    public const int GOTO_TAB_PREVIOUS = -1;
+    public const int GOTO_TAB_NEXT = -2;
+    public const int GOTO_TAB_LAST = -3;
+
+    // ghostty_action_goto_window_e
+    public const int GOTO_WINDOW_PREVIOUS = 0;
+    public const int GOTO_WINDOW_NEXT = 1;
+
+    // ghostty_action_close_tab_mode_e
+    public const int CLOSE_TAB_THIS = 0;
+    public const int CLOSE_TAB_OTHER = 1;
+    public const int CLOSE_TAB_RIGHT = 2;
+
+    // ghostty_action_prompt_title_e
+    public const int PROMPT_TITLE_SURFACE = 0;
+    public const int PROMPT_TITLE_TAB = 1;
+    public const int PROMPT_TITLE_WINDOW = 2;
+
+    /// ghostty_action_move_tab_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ActionMoveTab
+    {
+        public nint Amount;
+    }
+
+    /// ghostty_action_pwd_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ActionPwd
+    {
+        public byte* Pwd;
+    }
+
     /// ghostty_action_mouse_shape_e. Keep in the same order as the header.
     public enum MouseShape : int
     {
@@ -469,6 +507,16 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)]
     public static partial nint ghostty_surface_userdata(nint surface);
 
+    /// Options for a new surface created from this one (working directory
+    /// and font size, per the window/tab/split-inherit-* config).
+    [LibraryImport(Lib)]
+    public static partial SurfaceConfig ghostty_surface_inherited_config(nint surface, int context);
+
+    /// Tell the renderer whether the surface can be seen (false for
+    /// background tabs, so it stops drawing).
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_set_occlusion(nint surface, [MarshalAs(UnmanagedType.U1)] bool visible);
+
     [LibraryImport(Lib)]
     public static partial void ghostty_surface_update_config(nint surface, nint config);
 
@@ -541,6 +589,9 @@ internal static unsafe partial class Native
 
     [LibraryImport(Lib)]
     public static partial void ghostty_surface_deny_clipboard_request(nint surface, nint state);
+
+    /// The title of a set_title, set_tab_title or set_window_title action.
+    public static string? TitleOf(ActionValue action) => Utf8(action.Payload<ActionSetTitle>().Title);
 
     /// Decode a NUL-terminated UTF-8 string from libghostty.
     public static string? Utf8(byte* p) => p == null ? null : Marshal.PtrToStringUTF8((nint)p);

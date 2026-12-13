@@ -10,8 +10,6 @@ namespace Ghostty.App;
 /// Application entry. Plays the role of AppDelegate in the macOS host.
 public partial class GhosttyApplication : Application
 {
-    private readonly List<TerminalWindow> _windows = [];
-
     public GhosttyApplication()
     {
         InitializeComponent();
@@ -51,7 +49,14 @@ public partial class GhosttyApplication : Application
             ghostty.SetColorScheme(SystemIsDark());
         ghostty.SetColorScheme(SystemIsDark());
 
-        NewWindow();
+        _manager = new TerminalManager(DispatcherQueue.GetForCurrentThread());
+        _manager.AllWindowsClosed += () =>
+        {
+            GhosttyApp.Current?.Dispose();
+            Exit();
+        };
+
+        if (!SessionStore.Restore(_manager)) _manager.NewWindow();
         ghostty.ReportStartupDiagnostics();
     }
 
@@ -64,34 +69,28 @@ public partial class GhosttyApplication : Application
         return fg.R + fg.G + fg.B > 3 * 128;
     }
 
-    private void OnAppAction(Native.ActionTag tag)
+    private void OnAppAction(Native.ActionTag tag, nint surface)
     {
+        var from = TerminalSurface.FromHandle(surface);
+        var tab = _manager!.Windows.SelectMany(w => w.Tabs).FirstOrDefault(t => t.Surface == from);
         switch (tag)
         {
             case Native.ActionTag.NewWindow:
-                NewWindow();
+                _manager.NewWindow(inheritFrom: tab);
+                break;
+            case Native.ActionTag.NewTab:
+                // App-targeted (no surface focused): a tab in the main window.
+                if (_manager.MainWindow is { } main) main.NewTab(inheritFrom: main.SelectedTab);
+                else _manager.NewWindow();
                 break;
             case Native.ActionTag.Quit:
+                _manager.Quit();
+                break;
             case Native.ActionTag.CloseAllWindows:
-                foreach (var w in _windows.ToArray()) w.Close();
+                _manager.Quit(closeAllOnly: true);
                 break;
         }
     }
 
-    private void NewWindow()
-    {
-        var window = new TerminalWindow();
-        _windows.Add(window);
-        window.Closed += (_, _) =>
-        {
-            _windows.Remove(window);
-            if (_windows.Count == 0)
-            {
-                Log.Info("last window closed, exiting");
-                GhosttyApp.Current?.Dispose();
-                Exit();
-            }
-        };
-        window.Activate();
-    }
+    private TerminalManager? _manager;
 }

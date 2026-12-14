@@ -172,6 +172,10 @@ internal sealed class TerminalManager
         return true;
     }
 
+    /// Any other undoable operation (split changes).
+    public void RegisterUndo(string name, Func<Action?> undo, Action expire) =>
+        _undo.Register(name, UndoTimeout, undo, expire);
+
     public void RegisterUndoTabClose(TerminalWindow window, TerminalTab tab, int index) =>
         RegisterUndoTabsClose(window, [tab], [index], "Close Tab");
 

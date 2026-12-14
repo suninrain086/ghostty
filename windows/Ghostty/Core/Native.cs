@@ -375,6 +375,34 @@ internal static unsafe partial class Native
         public nint Amount;
     }
 
+    // ghostty_action_split_direction_e
+    public const int SPLIT_RIGHT = 0;
+    public const int SPLIT_DOWN = 1;
+    public const int SPLIT_LEFT = 2;
+    public const int SPLIT_UP = 3;
+
+    // ghostty_action_goto_split_e
+    public const int GOTO_SPLIT_PREVIOUS = 0;
+    public const int GOTO_SPLIT_NEXT = 1;
+    public const int GOTO_SPLIT_UP = 2;
+    public const int GOTO_SPLIT_LEFT = 3;
+    public const int GOTO_SPLIT_DOWN = 4;
+    public const int GOTO_SPLIT_RIGHT = 5;
+
+    // ghostty_action_resize_split_direction_e
+    public const int RESIZE_SPLIT_UP = 0;
+    public const int RESIZE_SPLIT_DOWN = 1;
+    public const int RESIZE_SPLIT_LEFT = 2;
+    public const int RESIZE_SPLIT_RIGHT = 3;
+
+    /// ghostty_action_resize_split_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ActionResizeSplit
+    {
+        public ushort Amount;
+        public int Direction;
+    }
+
     /// ghostty_action_pwd_s.
     [StructLayout(LayoutKind.Sequential)]
     public struct ActionPwd

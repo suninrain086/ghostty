@@ -137,6 +137,35 @@ internal sealed unsafe class GhosttyConfig : IDisposable
     /// values come back in milliseconds.
     public TimeSpan UndoTimeout => TimeSpan.FromMilliseconds(GetULong("undo-timeout", 5000));
 
+    /// A color option, or null when unset.
+    public Windows.UI.Color? GetColor(string key)
+    {
+        byte* rgb = stackalloc byte[3];
+        if (!Get(key, rgb)) return null;
+        return Windows.UI.Color.FromArgb(0xFF, rgb[0], rgb[1], rgb[2]);
+    }
+
+    public double GetDouble(string key, double fallback)
+    {
+        double v = 0;
+        return Get(key, &v) ? v : fallback;
+    }
+
+    public Windows.UI.Color Background => GetColor("background") ?? Windows.UI.Color.FromArgb(0xFF, 0x28, 0x2C, 0x34);
+
+    /// unfocused-split-opacity, already clamped to 0.15..1 by libghostty.
+    public double UnfocusedSplitOpacity => GetDouble("unfocused-split-opacity", 0.7);
+
+    public Windows.UI.Color UnfocusedSplitFill => GetColor("unfocused-split-fill") ?? Background;
+
+    public Windows.UI.Color? SplitDividerColor => GetColor("split-divider-color");
+
+    /// split-preserve-zoom = navigation: goto_split keeps the zoom, moving
+    /// it to the newly focused split.
+    public bool SplitPreserveZoomOnNavigation => (GetUInt("split-preserve-zoom", 0) & 1) != 0;
+
+    public bool FocusFollowsMouse => GetBool("focus-follows-mouse", false);
+
     /// "default", "never" or "always"; see window-save-state.
     public string WindowSaveState => GetString("window-save-state") ?? "default";
 

@@ -172,7 +172,7 @@ internal sealed partial class TerminalWindow
             return;
         }
         // An exited process is not worth undoing.
-        CloseTab(tab, undoable: !tab.Surface.ProcessExited);
+        CloseTab(tab, undoable: !tab.AllProcessesExited);
     }
 
     private async Task ConfirmThenCloseTabAsync(TerminalTab tab)

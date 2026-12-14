@@ -243,7 +243,7 @@ internal sealed partial class TerminalWindow : Window
     private void FocusSelected()
     {
         if (_closed) return;
-        SelectedTab?.Surface.Focus(FocusState.Programmatic);
+        SelectedTab?.FocusCurrent();
     }
 
     private void OnTabTitleChanged(TerminalTab tab)

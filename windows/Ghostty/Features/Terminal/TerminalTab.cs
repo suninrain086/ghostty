@@ -1,22 +1,21 @@
 using Ghostty.Core;
-using Microsoft.UI;
+using Ghostty.Features.Splits;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+using Tree = Ghostty.Features.Splits.SplitTree<Ghostty.Features.Splits.TerminalPane>;
 
 namespace Ghostty.Features.Terminal;
 
-/// One tab: its terminal surface (a split tree from M3 on) and the
-/// overlays drawn over it. Plays the role of one tabbed NSWindow's
-/// TerminalController in the macOS host. A tab is moved between windows
-/// as a whole, and kept alive (detached) while its close can be undone.
-internal sealed class TerminalTab
+/// One tab: a tree of split terminals. Plays the role of one tabbed
+/// NSWindow's TerminalController in the macOS host. A tab is moved
+/// between windows as a whole, and kept alive (detached) while its close
+/// can be undone.
+internal sealed partial class TerminalTab
 {
-    public TerminalSurface Surface { get; }
-
-    /// What the window shows for this tab: the surface plus overlays.
-    public Grid Content { get; }
+    /// What the window shows for this tab.
+    public SplitTreeView Content { get; } = new();
 
     /// The strip item. Its Tag points back here.
     public TabViewItem Item { get; }
@@ -24,65 +23,28 @@ internal sealed class TerminalTab
     /// The window the tab is in, or null while detached.
     public TerminalWindow? Window { get; private set; }
 
-    private readonly InfoBar _exitBar;
-    private readonly Border _linkBanner;
-    private readonly TextBlock _linkText;
     private readonly TextBlock _header;
     private readonly Ellipse _colorDot;
 
+    private Tree _tree;
+    private TerminalPane _focused;
     private string? _titleOverride;
-    private string? _surfaceTitleOverride;
     private TerminalTabColor _color;
     private bool _bellMarked;
+    private bool _selected;
+    private nint _hwnd;
 
     /// Raised when the title shown for the tab changed.
     public event Action<TerminalTab>? TitleChanged;
 
     public TerminalTab(TerminalSurface.Options? options = null)
     {
-        Surface = new TerminalSurface(options);
-        Surface.TitleChanged += _ =>
-        {
-            _bellMarked = false;
-            UpdateTitle();
-        };
-        Surface.LinkHovered += OnLinkHovered;
-        Surface.ChildExited += OnChildExited;
-        Surface.BellRang += () => Window?.OnTabBell(this);
-        Surface.CloseRequested += alive => Window?.OnTabCloseRequested(this, alive);
-        Surface.HostAction = a => Window?.HandleTabAction(this, a) ?? false;
-
-        // Shown when the process exits but the surface stays open, as the
-        // macOS host's ChildExitedMessageBar does.
-        _exitBar = new InfoBar
-        {
-            IsOpen = false,
-            IsClosable = false,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(8),
-        };
-
-        // Link URL shown at the bottom left while hovering a link.
-        _linkText = new TextBlock
-        {
-            FontSize = 12,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            Foreground = new SolidColorBrush(Colors.White),
-        };
-        _linkBanner = new Border
-        {
-            Child = _linkText,
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xE0, 0x20, 0x20, 0x20)),
-            CornerRadius = new CornerRadius(0, 4, 0, 0),
-            Padding = new Thickness(8, 3, 8, 3),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            MaxWidth = 700,
-            Visibility = Visibility.Collapsed,
-            IsHitTestVisible = false,
-        };
-
-        Content = new Grid { Children = { Surface, _exitBar, _linkBanner } };
+        _focused = CreatePane(options);
+        _tree = new Tree(_focused);
+        Content.SetTree(_tree);
+        Content.RatioChanged += (split, ratio) => SetTree(_tree.SettingRatio(split, ratio));
+        Content.EqualizeRequested += () => SetTree(_tree.Equalized());
+        Content.DividerReleased += FocusCurrent;
 
         _colorDot = new Ellipse
         {
@@ -126,14 +88,93 @@ internal sealed class TerminalTab
     }
 
     //---------------------------------------------------------------
+    // Panes
+
+    public Tree Tree => _tree;
+
+    public IReadOnlyList<TerminalPane> Panes => _tree.Views;
+
+    /// The pane that has (or last had) keyboard focus in this tab.
+    public TerminalPane FocusedPane => _focused;
+
+    /// The focused pane's surface: what tab-level actions act on.
+    public TerminalSurface Surface => _focused.Surface;
+
+    public bool Contains(TerminalSurface surface) => Panes.Any(p => p.Surface == surface);
+
+    private TerminalPane CreatePane(TerminalSurface.Options? options)
+    {
+        var pane = new TerminalPane(options);
+        var s = pane.Surface;
+        s.WindowHandle = _hwnd;
+        s.TitleChanged += _ =>
+        {
+            if (pane != _focused) return;
+            _bellMarked = false;
+            UpdateTitle();
+        };
+        s.BellRang += () => Window?.OnTabBell(this);
+        s.CloseRequested += alive => OnPaneCloseRequested(pane, alive);
+        s.HostAction = a => HandlePaneAction(pane, a);
+        s.GotFocus += (_, _) => OnPaneFocused(pane);
+        s.Created += () =>
+        {
+            // A surface created in a hidden (background) tab must not draw.
+            if (!_selected && Window is not null) s.SetVisible(false);
+        };
+        if (Window is null || !_selected) s.SetVisible(Window is not null && _selected);
+        return pane;
+    }
+
+    /// Replace the tree and refresh the view, dimming and focus.
+    private void SetTree(Tree tree, TerminalPane? focus = null)
+    {
+        _tree = tree;
+        Content.SetTree(tree);
+        if (focus is not null) _focused = focus;
+        else if (!tree.Contains(_focused) && tree.Views.Count > 0) _focused = tree.Views[0];
+        UpdateDimming();
+        UpdateTitle();
+        if (focus is not null) FocusPane(focus);
+    }
+
+    private void OnPaneFocused(TerminalPane pane)
+    {
+        if (!_tree.Contains(pane) || pane == _focused) return;
+        _focused = pane;
+        UpdateDimming();
+        UpdateTitle();
+    }
+
+    public void FocusPane(TerminalPane pane)
+    {
+        // After the layout pass, so a pane just added can take focus.
+        pane.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_tree.Contains(pane) && _selected) pane.Surface.Focus(FocusState.Programmatic);
+        });
+    }
+
+    /// Focus the current pane (tab selected, window activated).
+    public void FocusCurrent() => FocusPane(_focused);
+
+    private void UpdateDimming()
+    {
+        var config = GhosttyApp.Current?.Config;
+        double opacity = config?.UnfocusedSplitOpacity ?? 0.7;
+        var fill = config?.UnfocusedSplitFill ?? Windows.UI.Color.FromArgb(0xFF, 0, 0, 0);
+        bool split = _tree.IsSplit;
+        foreach (var p in Panes) p.SetDimmed(split && p != _focused, opacity, fill);
+    }
+
+    //---------------------------------------------------------------
     // Title and color
 
     /// The title without the bell marker: the tab's override, else the
-    /// surface's override, else what the program set.
+    /// focused pane's title.
     public string Title =>
         _titleOverride ??
-        _surfaceTitleOverride ??
-        (string.IsNullOrEmpty(Surface.Title) ? "Ghostty" : Surface.Title);
+        (string.IsNullOrEmpty(_focused.Title) ? "Ghostty" : _focused.Title);
 
     /// The title with the bell marker, for the strip and the window.
     public string DisplayTitle => _bellMarked ? "🔔 " + Title : Title;
@@ -148,12 +189,13 @@ internal sealed class TerminalTab
         }
     }
 
+    /// The focused pane's own title override (prompt_surface_title).
     public string? SurfaceTitleOverride
     {
-        get => _surfaceTitleOverride;
+        get => _focused.TitleOverride;
         set
         {
-            _surfaceTitleOverride = string.IsNullOrEmpty(value) ? null : value;
+            _focused.TitleOverride = string.IsNullOrEmpty(value) ? null : value;
             UpdateTitle();
         }
     }
@@ -195,55 +237,37 @@ internal sealed class TerminalTab
     public void Attach(TerminalWindow window, nint hwnd)
     {
         Window = window;
-        Surface.WindowHandle = hwnd;
+        _hwnd = hwnd;
+        foreach (var p in Panes) p.Surface.WindowHandle = hwnd;
     }
 
     /// Called by the window when the tab is removed from it.
     public void Detach() => Window = null;
 
     /// Show or hide the tab's content. Hidden tabs keep their terminal
-    /// size (so they are not reflowed) and stop rendering.
+    /// sizes (so they are not reflowed) and stop rendering.
     public void SetSelected(bool selected)
     {
+        _selected = selected;
         // Collapsed rather than transparent: a swap chain may not honor its
         // parent's opacity. A collapsed surface lays out at 0x0, and
         // TerminalSurface keeps the last real size for that case.
         Content.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
-        Surface.SetVisible(selected);
+        foreach (var p in Panes) p.Surface.SetVisible(selected && IsShown(p));
+        if (selected) FocusCurrent();
     }
 
-    public bool NeedsConfirmQuit => Surface.NeedsConfirmQuit;
+    /// Whether a pane is on screen within the tab (not hidden by zoom).
+    private bool IsShown(TerminalPane pane) =>
+        _tree.Zoomed is not { } z || z.Leaves().Contains(pane);
 
-    /// Free the terminal for good.
-    public void Close() => Surface.Close();
+    public bool NeedsConfirmQuit => Panes.Any(p => p.Surface.NeedsConfirmQuit);
 
-    //---------------------------------------------------------------
-    // Overlays
+    public bool AllProcessesExited => Panes.All(p => p.Surface.ProcessExited);
 
-    private void OnChildExited(Native.ChildExited info)
+    /// Free every terminal in the tab for good.
+    public void Close()
     {
-        var threshold = GhosttyApp.Current?.Config.AbnormalExitRuntime ?? TimeSpan.FromMilliseconds(250);
-        bool abnormal = info.ExitCode != 0 || TimeSpan.FromMilliseconds(info.RuntimeMs) <= threshold;
-
-        _exitBar.Severity = abnormal ? InfoBarSeverity.Error : InfoBarSeverity.Success;
-        _exitBar.Title = info.ExitCode == 0 ? "Process exited" : $"Process exited with code {info.ExitCode}";
-        _exitBar.Message = TimeSpan.FromMilliseconds(info.RuntimeMs) <= threshold
-            ? $"after {FormatRuntime(info.RuntimeMs)}. Press any key to close the terminal."
-            : "Press any key to close the terminal.";
-        _exitBar.IsOpen = true;
-    }
-
-    private static string FormatRuntime(ulong ms) =>
-        ms < 1000 ? $"{ms} ms" : $"{ms / 1000.0:0.#} s";
-
-    private void OnLinkHovered(string? url)
-    {
-        if (string.IsNullOrEmpty(url))
-        {
-            _linkBanner.Visibility = Visibility.Collapsed;
-            return;
-        }
-        _linkText.Text = url;
-        _linkBanner.Visibility = Visibility.Visible;
+        foreach (var p in Panes) p.Surface.Close();
     }
 }

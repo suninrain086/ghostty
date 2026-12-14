@@ -176,6 +176,14 @@ windows/                     # 与 macos/ 平级
 
 移植 SplitTree 与对应单测，分隔条拖拽、方向导航、缩放、均分、拖放分屏。
 
+**M3 进度（第一批）**：
+
+- SplitTree 已移植为 C#（`Features/Splits/SplitTree*.cs`，不依赖 UI），单测在 `windows/Ghostty.Tests`（xUnit，22 项，`dotnet test`）。
+- 本机实测通过：new_split（右、下，嵌套）；Ctrl+Alt+方向键 goto_split；未聚焦分屏变暗（`unfocused-split-opacity`/`unfocused-split-fill`）；Ctrl+Shift+Enter 缩放与还原；拖动分隔条调整大小；close_surface 关闭分屏（有运行进程时确认，可撤销，撤销后终端仍在运行）；shell 退出时直接关闭该分屏。
+- 已实现、待实测：resize_split、equalize_splits（含双击分隔条）、`split-divider-color`、`split-preserve-zoom`、缩放状态下 goto_split。
+- 未做：拖放分屏（把标签或分屏拖到另一个分屏上），窗口状态恢复时保存分屏布局，`focus-follows-mouse`。
+- 实测发现：本机 Ctrl+Shift+E（默认 new_split:down）收不到按键，W 和 E 键在 Ctrl+Shift 下都被系统里其他程序拦截。
+
 ### M4 macOS 特色功能（约 3 周）
 
 Quick Terminal + 全局快捷键、命令面板、搜索、链接悬停、进度条与任务栏进度、Toast 通知、透明与 Mica/Acrylic、全屏与装饰切换、About、打开配置、Inspector、资源管理器右键菜单、跳转列表。

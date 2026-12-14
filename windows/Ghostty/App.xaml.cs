@@ -72,7 +72,7 @@ public partial class GhosttyApplication : Application
     private void OnAppAction(Native.ActionTag tag, nint surface)
     {
         var from = TerminalSurface.FromHandle(surface);
-        var tab = _manager!.Windows.SelectMany(w => w.Tabs).FirstOrDefault(t => t.Surface == from);
+        var tab = _manager!.Windows.SelectMany(w => w.Tabs).FirstOrDefault(t => from is not null && t.Contains(from));
         switch (tag)
         {
             case Native.ActionTag.NewWindow:

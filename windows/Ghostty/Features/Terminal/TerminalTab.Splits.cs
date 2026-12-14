@@ -104,6 +104,65 @@ internal sealed partial class TerminalTab
         ReplaceTree(next, focus: pane, from: at, undoName: "New Split");
     }
 
+    /// A pane dragged onto one of ours: split target on the given side and
+    /// put the pane there. The source may be this tab or another one (in
+    /// any window); a tab left empty closes, and its window with it.
+    public void MovePaneHere(TerminalPane pane, TerminalTab from, TerminalPane target, Tree.NewDirection side)
+    {
+        if (!_tree.Contains(target) || pane == target) return;
+        if (from == this)
+        {
+            if (_tree.NodeOf(pane) is not { } node) return;
+            try
+            {
+                var moved = _tree.Removing(node).Inserting(pane, target, side);
+                ReplaceTree(moved, focus: pane, from: _focused, undoName: "Move Split");
+            }
+            catch (Tree.SplitException e)
+            {
+                Helpers.Log.Info($"move split failed: {e.Message}");
+            }
+            return;
+        }
+
+        // From another tab: take it out there first. Not undoable (the
+        // move spans two trees).
+        if (!from.Release(pane)) return;
+        pane.Surface.WindowHandle = _hwnd;
+        try
+        {
+            SetTree(_tree.Inserting(pane, target, side), focus: pane);
+            ApplyVisibility();
+        }
+        catch (Tree.SplitException e)
+        {
+            Helpers.Log.Info($"move split failed: {e.Message}");
+        }
+        Window?.Activate();
+    }
+
+    /// Take a pane out of this tab without closing its terminal (it is
+    /// moving to another tab). If it was the last pane, the tab is removed
+    /// from its window (and the window closes if now empty).
+    private bool Release(TerminalPane pane)
+    {
+        if (_tree.NodeOf(pane) is not { } node) return false;
+        if (!_tree.IsSplit)
+        {
+            var window = Window;
+            SetTree(_tree.Removing(node));
+            Content.Children.Clear();
+            window?.RemoveTab(this);
+            window?.CloseIfEmpty();
+            return true;
+        }
+        if (pane == _focused)
+            _focused = _tree.FocusTarget(Tree.FocusDirection.Previous, node) ?? _focused;
+        SetTree(_tree.Removing(node));
+        ApplyVisibility();
+        return true;
+    }
+
     private void GotoPane(TerminalPane target)
     {
         if (_tree.Zoomed is not null)

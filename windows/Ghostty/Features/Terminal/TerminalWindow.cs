@@ -32,6 +32,9 @@ internal sealed partial class TerminalWindow : Window
     public nint Hwnd => _hwnd;
     public bool IsClosed => _closed;
 
+    /// True while the window is the active (foreground) window.
+    public bool IsActive { get; private set; }
+
     /// Raised before the window closes for good, after any confirmation.
     /// The tabs are still attached.
     public event Action<TerminalWindow>? Closing;
@@ -115,6 +118,7 @@ internal sealed partial class TerminalWindow : Window
             // has just closed, and touching its properties then throws.
             if (_closed) return;
             bool active = e.WindowActivationState != WindowActivationState.Deactivated;
+            IsActive = active;
             GhosttyApp.Current?.SetFocus(active);
             if (!active) return;
             TerminalManager.Instance.OnWindowActivated(this);

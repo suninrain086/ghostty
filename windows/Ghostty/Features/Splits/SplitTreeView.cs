@@ -51,8 +51,11 @@ internal sealed class SplitTreeView : Canvas
             if (Children[i] is TerminalPane p && !views.Contains(p)) Children.RemoveAt(i);
         foreach (var pane in tree.Views)
         {
-            if (pane.Parent is Panel old && old != this) old.Children.Remove(pane);
-            if (pane.Parent is null) Children.Insert(0, pane);
+            // Check Children, not Parent: Parent reads null until the view
+            // is in a loaded tree, and inserting twice throws.
+            if (Children.Contains(pane)) continue;
+            if (pane.Parent is Panel old) old.Children.Remove(pane);
+            Children.Insert(0, pane);
         }
         Layout();
     }
@@ -175,12 +178,6 @@ internal sealed class SplitTreeView : Canvas
             PointerMoved += OnMoved;
             PointerReleased += OnReleased;
             PointerCaptureLost += (_, _) => _dragging = false;
-            DoubleTapped += (_, e) =>
-            {
-                e.Handled = true;
-                _owner.EqualizeRequested?.Invoke();
-                _owner.DividerReleased?.Invoke();
-            };
         }
 
         /// Point this divider at a split laid out in bounds.
@@ -218,11 +215,25 @@ internal sealed class SplitTreeView : Canvas
                 : InputSystemCursorShape.SizeNorthSouth);
         }
 
+        /// Time of the last press, to spot a double click. DoubleTapped does
+        /// not fire here because the press is handled for the drag.
+        private ulong _lastPress;
+
         private void OnPressed(object sender, PointerRoutedEventArgs e)
         {
-            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
-            _dragging = CapturePointer(e.Pointer);
+            var point = e.GetCurrentPoint(this);
+            if (!point.Properties.IsLeftButtonPressed) return;
             e.Handled = true;
+            ulong now = point.Timestamp; // microseconds
+            bool doubleClick = _lastPress != 0 && now - _lastPress <= Helpers.Win32.GetDoubleClickTime() * 1000UL;
+            _lastPress = doubleClick ? 0 : now;
+            if (doubleClick)
+            {
+                _owner.EqualizeRequested?.Invoke();
+                _owner.DividerReleased?.Invoke();
+                return;
+            }
+            _dragging = CapturePointer(e.Pointer);
         }
 
         private void OnMoved(object sender, PointerRoutedEventArgs e)

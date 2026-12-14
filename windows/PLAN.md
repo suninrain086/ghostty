@@ -176,12 +176,13 @@ windows/                     # 与 macos/ 平级
 
 移植 SplitTree 与对应单测，分隔条拖拽、方向导航、缩放、均分、拖放分屏。
 
-**M3 进度（第一批）**：
+**M3 状态：已完成。**
 
 - SplitTree 已移植为 C#（`Features/Splits/SplitTree*.cs`，不依赖 UI），单测在 `windows/Ghostty.Tests`（xUnit，22 项，`dotnet test`）。
-- 本机实测通过：new_split（右、下，嵌套）；Ctrl+Alt+方向键 goto_split；未聚焦分屏变暗（`unfocused-split-opacity`/`unfocused-split-fill`）；Ctrl+Shift+Enter 缩放与还原；拖动分隔条调整大小；close_surface 关闭分屏（有运行进程时确认，可撤销，撤销后终端仍在运行）；shell 退出时直接关闭该分屏。
-- 已实现、待实测：resize_split、equalize_splits（含双击分隔条）、`split-divider-color`、`split-preserve-zoom`、缩放状态下 goto_split。
-- 未做：拖放分屏（把标签或分屏拖到另一个分屏上），窗口状态恢复时保存分屏布局，`focus-follows-mouse`。
+- 本机实测通过：new_split（右、下，嵌套）；Ctrl+Alt+方向键 goto_split；未聚焦分屏变暗（`unfocused-split-opacity`/`unfocused-split-fill`）；Ctrl+Shift+Enter 缩放与还原，`split-preserve-zoom = navigation` 时缩放跟随导航；拖动分隔条调整大小，双击分隔条均分；resize_split、equalize_splits；`split-divider-color`；close_surface 关闭分屏（有运行进程时确认，可撤销，撤销后终端仍在运行）；shell 退出时直接关闭该分屏；`focus-follows-mouse`。
+- 拖放分屏：拖动分屏顶部中间的把手（`drag-handle`），放到任意 Ghostty 窗口的分屏上，按离指针最近的一侧分出新分屏；同一标签内可撤销；源标签空了会关闭，源窗口空了也关闭。用指针捕获按屏幕位置找目标，不依赖 XAML 拖放。
+- 窗口状态保存分屏布局（版本 2，含每个分屏的工作目录和聚焦分屏），版本 1 文件仍可读。
+- 测试中修复：分隔条双击被拖动的按下事件吃掉，改为在按下时自己判断双击；恢复布局时首个分屏被重复插入导致崩溃；单分屏标签不显示把手。
 - 实测发现：本机 Ctrl+Shift+E（默认 new_split:down）收不到按键，W 和 E 键在 Ctrl+Shift 下都被系统里其他程序拦截。
 
 ### M4 macOS 特色功能（约 3 周）

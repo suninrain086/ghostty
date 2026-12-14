@@ -37,6 +37,48 @@ internal sealed partial class TerminalTab
     /// Raised when the title shown for the tab changed.
     public event Action<TerminalTab>? TitleChanged;
 
+    /// A tab rebuilt from a saved split layout: a new terminal per pane,
+    /// started in the pane's saved directory.
+    public static TerminalTab FromLayout(SessionStore.PaneNode root, int context)
+    {
+        var tab = new TerminalTab(new TerminalSurface.Options { Context = context, WorkingDirectory = SessionStore.PathFromPwd(FirstPwd(root)) });
+        var first = tab._focused;
+        bool used = false;
+        Tree.Node Build(SessionStore.PaneNode n)
+        {
+            if (n.Split is null || n.Left is null || n.Right is null)
+            {
+                // The tab's own first pane takes the first leaf.
+                var pane = !used ? first : tab.CreatePane(new TerminalSurface.Options
+                {
+                    Context = Native.SURFACE_CONTEXT_SPLIT,
+                    WorkingDirectory = SessionStore.PathFromPwd(n.Pwd),
+                });
+                used = true;
+                pane.TitleOverride = n.TitleOverride;
+                return new Tree.Leaf(pane);
+            }
+            var dir = n.Split == "vertical" ? Tree.Direction.Vertical : Tree.Direction.Horizontal;
+            var left = Build(n.Left);
+            var right = Build(n.Right);
+            return new Tree.Split(dir, Math.Clamp(n.Ratio, 0.1, 0.9), left, right);
+        }
+        tab.SetTree(new Tree(Build(root), null));
+        return tab;
+    }
+
+    private static string? FirstPwd(SessionStore.PaneNode n) =>
+        n.Split is null || n.Left is null ? n.Pwd : FirstPwd(n.Left);
+
+    /// Focus the pane at index in leaf order (restored state).
+    public void FocusPaneAt(int index)
+    {
+        if (index < 0 || index >= Panes.Count) return;
+        _focused = Panes[index];
+        UpdateDimming();
+        UpdateTitle();
+    }
+
     public TerminalTab(TerminalSurface.Options? options = null)
     {
         _focused = CreatePane(options);
@@ -45,6 +87,7 @@ internal sealed partial class TerminalTab
         Content.RatioChanged += (split, ratio) => SetTree(_tree.SettingRatio(split, ratio));
         Content.EqualizeRequested += () => SetTree(_tree.Equalized());
         Content.DividerReleased += FocusCurrent;
+        UpdateDimming();
 
         _colorDot = new Ellipse
         {
@@ -116,7 +159,17 @@ internal sealed partial class TerminalTab
         s.BellRang += () => Window?.OnTabBell(this);
         s.CloseRequested += alive => OnPaneCloseRequested(pane, alive);
         s.HostAction = a => HandlePaneAction(pane, a);
+        SplitDrag.Attach(pane, () => this);
         s.GotFocus += (_, _) => OnPaneFocused(pane);
+        // focus-follows-mouse: the pointer entering a pane focuses it,
+        // within a window that is already active.
+        s.PointerEntered += (_, _) =>
+        {
+            if (pane == _focused || !_tree.IsSplit || !_selected) return;
+            if (!(GhosttyApp.Current?.Config.FocusFollowsMouse ?? false)) return;
+            if (Window is null || !Window.IsActive) return;
+            GotoPane(pane);
+        };
         s.Created += () =>
         {
             // A surface created in a hidden (background) tab must not draw.
@@ -165,6 +218,11 @@ internal sealed partial class TerminalTab
         var fill = config?.UnfocusedSplitFill ?? Windows.UI.Color.FromArgb(0xFF, 0, 0, 0);
         bool split = _tree.IsSplit;
         foreach (var p in Panes) p.SetDimmed(split && p != _focused, opacity, fill);
+
+        // drag-handle: always, never, or auto (shown; macOS hides it only
+        // in fullscreen without splits, and there is no fullscreen yet).
+        bool handle = (config?.DragHandle ?? "auto") != "never";
+        foreach (var p in Panes) p.SetHandleVisible(handle);
     }
 
     //---------------------------------------------------------------

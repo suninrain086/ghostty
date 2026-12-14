@@ -166,6 +166,9 @@ internal sealed unsafe class GhosttyConfig : IDisposable
 
     public bool FocusFollowsMouse => GetBool("focus-follows-mouse", false);
 
+    /// "always", "auto" or "never"; see drag-handle.
+    public string DragHandle => GetString("drag-handle") ?? "auto";
+
     /// "default", "never" or "always"; see window-save-state.
     public string WindowSaveState => GetString("window-save-state") ?? "default";
 

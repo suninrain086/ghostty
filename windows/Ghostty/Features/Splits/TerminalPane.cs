@@ -64,10 +64,100 @@ internal sealed class TerminalPane : Grid
         // not focused, only when the tab has splits.
         _dim = new Border { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
 
+        // Where a dragged pane would land: half the pane on the drop side.
+        _dropZone = new Border
+        {
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed,
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x4D, 0x0A, 0x84, 0xFF)),
+        };
+
+        // The grab handle at the top center: drag it onto another pane to
+        // move this one there (the macOS host's SurfaceGrabHandle).
+        Handle = new GrabHandle
+        {
+            Width = 80,
+            Height = 12,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            Background = new SolidColorBrush(Colors.Transparent),
+            Visibility = Visibility.Collapsed,
+        };
+        var dots = new TextBlock
+        {
+            Text = "•••",
+            FontSize = 9,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            Foreground = new SolidColorBrush(Colors.White),
+            Opacity = 0.3,
+            IsHitTestVisible = false,
+        };
+        Handle.Children.Add(dots);
+        Handle.PointerEntered += (_, _) => dots.Opacity = 0.8;
+        Handle.PointerExited += (_, _) => dots.Opacity = 0.3;
+
         Children.Add(Surface);
         Children.Add(_dim);
         Children.Add(_exitBar);
         Children.Add(_linkBanner);
+        Children.Add(_dropZone);
+        Children.Add(Handle);
+    }
+
+    private readonly Border _dropZone;
+
+    /// The drag handle; SplitDrag wires its pointer events.
+    public Grid Handle { get; }
+
+    /// A panel with the move cursor (ProtectedCursor is only settable
+    /// from a subclass, and Border is sealed).
+    private sealed class GrabHandle : Grid
+    {
+        public GrabHandle() =>
+            ProtectedCursor = Microsoft.UI.Input.InputSystemCursor.Create(Microsoft.UI.Input.InputSystemCursorShape.SizeAll);
+    }
+
+    public void SetHandleVisible(bool visible) =>
+        Handle.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+
+    /// Show the drop zone for a drag over this pane, or hide it (null).
+    public void ShowDropZone(SplitTree<TerminalPane>.NewDirection? zone)
+    {
+        if (zone is not { } z)
+        {
+            _dropZone.Visibility = Visibility.Collapsed;
+            return;
+        }
+        bool horizontal = z is SplitTree<TerminalPane>.NewDirection.Left or SplitTree<TerminalPane>.NewDirection.Right;
+        _dropZone.Width = horizontal ? ActualWidth / 2 : double.NaN;
+        _dropZone.Height = horizontal ? double.NaN : ActualHeight / 2;
+        _dropZone.HorizontalAlignment = z switch
+        {
+            SplitTree<TerminalPane>.NewDirection.Left => HorizontalAlignment.Left,
+            SplitTree<TerminalPane>.NewDirection.Right => HorizontalAlignment.Right,
+            _ => HorizontalAlignment.Stretch,
+        };
+        _dropZone.VerticalAlignment = z switch
+        {
+            SplitTree<TerminalPane>.NewDirection.Up => VerticalAlignment.Top,
+            SplitTree<TerminalPane>.NewDirection.Down => VerticalAlignment.Bottom,
+            _ => VerticalAlignment.Stretch,
+        };
+        _dropZone.Visibility = Visibility.Visible;
+    }
+
+    /// Which side of the pane a point (in pane DIPs) is nearest, as the
+    /// macOS TerminalSplitDropZone.calculate.
+    public static SplitTree<TerminalPane>.NewDirection ZoneAt(double x, double y, double width, double height)
+    {
+        double rx = x / width, ry = y / height;
+        double left = rx, right = 1 - rx, top = ry, bottom = 1 - ry;
+        double min = Math.Min(Math.Min(left, right), Math.Min(top, bottom));
+        if (min == left) return SplitTree<TerminalPane>.NewDirection.Left;
+        if (min == right) return SplitTree<TerminalPane>.NewDirection.Right;
+        if (min == top) return SplitTree<TerminalPane>.NewDirection.Up;
+        return SplitTree<TerminalPane>.NewDirection.Down;
     }
 
     /// Dim the pane (or not). opacity is unfocused-split-opacity: 1 means

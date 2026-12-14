@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Ghostty.Core;
+using Ghostty.Features.Splits;
 using Ghostty.Helpers;
 using Microsoft.UI.Windowing;
 
@@ -17,9 +18,29 @@ internal static class SessionStore
 {
     public sealed class TabState
     {
+        /// Version 1 (no splits): the tab's one terminal directory.
         public string? Pwd { get; set; }
         public string? TitleOverride { get; set; }
         public int Color { get; set; }
+
+        /// The split layout; null in version 1 files.
+        public PaneNode? Root { get; set; }
+
+        /// The focused pane's index in leaf order.
+        public int Focused { get; set; }
+    }
+
+    /// A split tree node: a pane (Split null) or a split with two children.
+    public sealed class PaneNode
+    {
+        public string? Pwd { get; set; }
+        public string? TitleOverride { get; set; }
+
+        /// "horizontal" or "vertical" for a split, null for a pane.
+        public string? Split { get; set; }
+        public double Ratio { get; set; }
+        public PaneNode? Left { get; set; }
+        public PaneNode? Right { get; set; }
     }
 
     public sealed class WindowState
@@ -36,7 +57,9 @@ internal static class SessionStore
 
     public sealed class State
     {
-        public int Version { get; set; } = 1;
+        /// 1: one terminal per tab. 2: tabs carry a split layout (Root).
+        /// Version 1 files still load.
+        public int Version { get; set; } = 2;
         public List<WindowState> Windows { get; set; } = [];
     }
 
@@ -73,6 +96,8 @@ internal static class SessionStore
                     Pwd = t.Surface.Pwd,
                     TitleOverride = t.TitleOverride,
                     Color = (int)t.Color,
+                    Root = t.Tree.Root is { } root ? SaveNode(root) : null,
+                    Focused = Math.Max(0, t.Panes.ToList().IndexOf(t.FocusedPane)),
                 }).ToList(),
             });
         }
@@ -88,6 +113,23 @@ internal static class SessionStore
             Log.Info($"saving window state failed: {e.Message}");
         }
     }
+
+    private static PaneNode SaveNode(SplitTree<TerminalPane>.Node node) => node switch
+    {
+        SplitTree<TerminalPane>.Leaf l => new PaneNode
+        {
+            Pwd = l.View.Surface.Pwd,
+            TitleOverride = l.View.TitleOverride,
+        },
+        SplitTree<TerminalPane>.Split s => new PaneNode
+        {
+            Split = s.Direction == SplitTree<TerminalPane>.Direction.Horizontal ? "horizontal" : "vertical",
+            Ratio = s.Ratio,
+            Left = SaveNode(s.Left),
+            Right = SaveNode(s.Right),
+        },
+        _ => new PaneNode(),
+    };
 
     public static void Clear()
     {
@@ -134,15 +176,17 @@ internal static class SessionStore
             for (int i = 0; i < ws.Tabs.Count; i++)
             {
                 var ts = ws.Tabs[i];
-                var tab = new TerminalTab(new TerminalSurface.Options
-                {
-                    Context = i == 0 ? Native.SURFACE_CONTEXT_WINDOW : Native.SURFACE_CONTEXT_TAB,
-                    WorkingDirectory = PathFromPwd(ts.Pwd),
-                })
-                {
-                    TitleOverride = ts.TitleOverride,
-                    Color = Enum.IsDefined(typeof(TerminalTabColor), ts.Color) ? (TerminalTabColor)ts.Color : TerminalTabColor.None,
-                };
+                int context = i == 0 ? Native.SURFACE_CONTEXT_WINDOW : Native.SURFACE_CONTEXT_TAB;
+                var tab = ts.Root is { } root
+                    ? TerminalTab.FromLayout(root, context)
+                    : new TerminalTab(new TerminalSurface.Options
+                    {
+                        Context = context,
+                        WorkingDirectory = PathFromPwd(ts.Pwd),
+                    });
+                tab.TitleOverride = ts.TitleOverride;
+                tab.Color = Enum.IsDefined(typeof(TerminalTabColor), ts.Color) ? (TerminalTabColor)ts.Color : TerminalTabColor.None;
+                tab.FocusPaneAt(ts.Focused);
                 manager.AttachTab(window, tab, i, select: i == Math.Clamp(ws.Selected, 0, ws.Tabs.Count - 1));
             }
             window.TitleOverride = ws.TitleOverride;

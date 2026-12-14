@@ -102,6 +102,10 @@ internal static unsafe partial class Win32
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool ClientToScreen(nint hwnd, ref POINT point);
 
+    /// The system double-click interval in milliseconds.
+    [LibraryImport("user32.dll")]
+    public static partial uint GetDoubleClickTime();
+
     /// The pointer position in physical screen pixels (the app is
     /// per-monitor DPI aware).
     [LibraryImport("user32.dll")]

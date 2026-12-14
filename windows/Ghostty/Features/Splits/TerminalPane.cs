@@ -103,7 +103,14 @@ internal sealed class TerminalPane : Grid
         Children.Add(_linkBanner);
         Children.Add(_dropZone);
         Children.Add(Handle);
+
+        Search = new SearchBar(Surface);
+        Search.CloseRequested += () => Surface.PerformAction("end_search");
+        Children.Add(Search);
     }
+
+    /// The find bar for this pane.
+    public SearchBar Search { get; }
 
     private readonly Border _dropZone;
 

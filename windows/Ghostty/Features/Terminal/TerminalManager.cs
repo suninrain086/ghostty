@@ -34,6 +34,15 @@ internal sealed class TerminalManager
         _dispatcher = dispatcher;
         _undo = new ExpiringUndoManager(dispatcher);
         _instance = this;
+        if (GhosttyApp.Current is { } app)
+            app.ConfigChanged += () =>
+            {
+                foreach (var w in _windows.Where(w => !w.IsClosed))
+                {
+                    w.ApplyBackground();
+                    w.UpdateTitleBar();
+                }
+            };
     }
 
     public IReadOnlyList<TerminalWindow> Windows => _windows;
@@ -65,6 +74,7 @@ internal sealed class TerminalManager
         AttachTab(window, tab, 0);
         if (from is not null) Cascade(window, from);
         window.Activate();
+        window.ApplyInitialState();
         return window;
     }
 

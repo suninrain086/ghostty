@@ -39,6 +39,28 @@ internal sealed unsafe class GhosttyConfig : IDisposable
         return result;
     }
 
+    /// The default config plus extra lines on top (for host overrides
+    /// such as toggle_background_opacity). The caller disposes it.
+    public static GhosttyConfig LoadWithOverrides(string lines)
+    {
+        nint config = Native.ghostty_config_new();
+        if (config == 0) throw new InvalidOperationException("ghostty_config_new failed");
+        Native.ghostty_config_load_default_files(config);
+        Native.ghostty_config_load_recursive_files(config);
+        var path = Path.Combine(Path.GetTempPath(), $"ghostty-override-{Environment.ProcessId}.conf");
+        try
+        {
+            File.WriteAllText(path, lines);
+            Native.ghostty_config_load_file(config, path);
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { }
+        }
+        Native.ghostty_config_finalize(config);
+        return new GhosttyConfig(config);
+    }
+
     /// Take ownership of a clone of a config libghostty owns (from a
     /// config_change action, which is only valid during the callback).
     public static GhosttyConfig CloneOf(nint config)
@@ -165,6 +187,29 @@ internal sealed unsafe class GhosttyConfig : IDisposable
     public bool SplitPreserveZoomOnNavigation => (GetUInt("split-preserve-zoom", 0) & 1) != 0;
 
     public bool FocusFollowsMouse => GetBool("focus-follows-mouse", false);
+
+    public double BackgroundOpacity => Math.Clamp(GetDouble("background-opacity", 1), 0, 1);
+
+    /// background-blur: any value but false (true, a radius, the macOS
+    /// glass names) means blur on Windows.
+    public bool BackgroundBlur
+    {
+        get
+        {
+            // The C value is a blur radius (an i16): 0 is off, the macOS
+            // glass values are negative sentinels, which still mean blur.
+            short v = 0;
+            return Get("background-blur", &v) && v != 0;
+        }
+    }
+
+    /// fullscreen: any value but false starts in (Windows) fullscreen.
+    public bool Fullscreen => (GetString("fullscreen") ?? "false") != "false";
+
+    public bool Maximize => GetBool("maximize", false);
+
+    /// "auto", "client", "server" or "none".
+    public string WindowDecoration => GetString("window-decoration") ?? "auto";
 
     /// "always", "auto" or "never"; see drag-handle.
     public string DragHandle => GetString("drag-handle") ?? "auto";

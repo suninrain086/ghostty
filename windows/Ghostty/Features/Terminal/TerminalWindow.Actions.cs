@@ -107,14 +107,22 @@ internal sealed partial class TerminalWindow
                 return TerminalManager.Instance.Redo();
 
             case Native.ActionTag.ToggleMaximize:
-                Defer(() =>
-                {
-                    if (AppWindow.Presenter is OverlappedPresenter p)
-                    {
-                        if (p.State == OverlappedPresenterState.Maximized) p.Restore();
-                        else p.Maximize();
-                    }
-                });
+                Defer(ToggleMaximize);
+                return true;
+
+            case Native.ActionTag.ToggleFullscreen:
+                Defer(ToggleFullscreen);
+                return true;
+
+            case Native.ActionTag.ToggleWindowDecorations:
+                Defer(ToggleDecorations);
+                return true;
+
+            case Native.ActionTag.ToggleBackgroundOpacity:
+                // Only meaningful with a translucent background; otherwise
+                // let the keybind fall through.
+                if ((GhosttyApp.Current?.Config.BackgroundOpacity ?? 1) >= 1) return false;
+                Defer(ToggleBackgroundOpacity);
                 return true;
 
             default:

@@ -403,6 +403,20 @@ internal static unsafe partial class Native
         public int Direction;
     }
 
+    /// ghostty_action_start_search_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ActionStartSearch
+    {
+        public byte* Needle;
+    }
+
+    /// ghostty_action_search_total_s / _selected_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ActionSearchCount
+    {
+        public nint Value;
+    }
+
     /// ghostty_action_pwd_s.
     [StructLayout(LayoutKind.Sequential)]
     public struct ActionPwd
@@ -474,6 +488,9 @@ internal static unsafe partial class Native
 
     [LibraryImport(Lib)]
     public static partial void ghostty_config_load_recursive_files(nint config);
+
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial void ghostty_config_load_file(nint config, string path);
 
     [LibraryImport(Lib)]
     public static partial void ghostty_config_finalize(nint config);
@@ -620,6 +637,8 @@ internal static unsafe partial class Native
 
     /// The title of a set_title, set_tab_title or set_window_title action.
     public static string? TitleOf(ActionValue action) => Utf8(action.Payload<ActionSetTitle>().Title);
+
+    public static string? SearchNeedleOf(ActionValue action) => Utf8(action.Payload<ActionStartSearch>().Needle);
 
     /// Decode a NUL-terminated UTF-8 string from libghostty.
     public static string? Utf8(byte* p) => p == null ? null : Marshal.PtrToStringUTF8((nint)p);

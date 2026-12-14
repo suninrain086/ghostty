@@ -142,6 +142,8 @@ internal sealed partial class TerminalWindow : Window
         // The drag area moves as tabs are added, removed or resized.
         _dragRegion.SizeChanged += (_, _) => UpdatePassthrough();
         _dragRegion.LayoutUpdated += (_, _) => UpdatePassthroughIfMoved();
+        ApplyInitialDecorations();
+        ApplyBackground();
         UpdateTitleBar();
     }
 
@@ -295,9 +297,10 @@ internal sealed partial class TerminalWindow : Window
     public void UpdateTitleBar()
     {
         if (_closed) return;
-        bool strip = StripVisible;
+        bool row = TitleRowVisible;
+        bool strip = row && StripVisible;
         _tabView.Visibility = strip ? Visibility.Visible : Visibility.Collapsed;
-        _plainTitleBar.Visibility = strip ? Visibility.Collapsed : Visibility.Visible;
+        _plainTitleBar.Visibility = row && !strip ? Visibility.Visible : Visibility.Collapsed;
         AppWindow.TitleBar.PreferredHeightOption = strip ? TitleBarHeightOption.Tall : TitleBarHeightOption.Standard;
 
         // Keep the drag area clear of the caption buttons' width so a

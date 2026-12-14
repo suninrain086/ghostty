@@ -72,6 +72,36 @@ internal sealed partial class TerminalTab
                 Defer(() => ToggleZoom(pane));
                 return true;
 
+            case Native.ActionTag.StartSearch:
+            {
+                var needle = Native.SearchNeedleOf(action);
+                Defer(() => pane.Search.Open(needle));
+                return true;
+            }
+
+            case Native.ActionTag.EndSearch:
+                Defer(() =>
+                {
+                    bool had = pane.Search.IsOpen;
+                    pane.Search.Hide();
+                    if (had) FocusPane(pane);
+                });
+                return true;
+
+            case Native.ActionTag.SearchTotal:
+            {
+                long total = action.Payload<Native.ActionSearchCount>().Value;
+                Defer(() => pane.Search.SetTotal(total));
+                return true;
+            }
+
+            case Native.ActionTag.SearchSelected:
+            {
+                long selected = action.Payload<Native.ActionSearchCount>().Value;
+                Defer(() => pane.Search.SetSelected(selected));
+                return true;
+            }
+
             default:
                 return Window.HandleTabAction(this, action);
         }

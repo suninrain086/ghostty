@@ -182,6 +182,38 @@ internal sealed class TerminalManager
         return true;
     }
 
+    //---------------------------------------------------------------
+    // Notification targets
+
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Splits.TerminalPane, string> _ids = new();
+    private readonly Dictionary<string, WeakReference<Splits.TerminalPane>> _byId = [];
+
+    /// A stable id for a pane, for toast click-through.
+    public string IdOf(Splits.TerminalPane pane)
+    {
+        if (_ids.TryGetValue(pane, out var id)) return id;
+        id = Guid.NewGuid().ToString("N");
+        _ids.Add(pane, id);
+        _byId[id] = new WeakReference<Splits.TerminalPane>(pane);
+        return id;
+    }
+
+    /// A toast was clicked: bring its terminal to the front.
+    public void FocusPaneById(string id)
+    {
+        if (!_byId.TryGetValue(id, out var weak) || !weak.TryGetTarget(out var pane)) return;
+        foreach (var w in _windows.Where(w => !w.IsClosed))
+        {
+            var tab = w.Tabs.FirstOrDefault(t => t.Panes.Contains(pane));
+            if (tab is null) continue;
+            w.SelectTab(tab);
+            tab.FocusPane(pane);
+            Win32.ForceForeground(w.Hwnd);
+            w.Activate();
+            return;
+        }
+    }
+
     /// Any other undoable operation (split changes).
     public void RegisterUndo(string name, Func<Action?> undo, Action expire) =>
         _undo.Register(name, UndoTimeout, undo, expire);

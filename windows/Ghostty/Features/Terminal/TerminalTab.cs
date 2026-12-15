@@ -160,6 +160,7 @@ internal sealed partial class TerminalTab
         s.CloseRequested += alive => OnPaneCloseRequested(pane, alive);
         s.HostAction = a => HandlePaneAction(pane, a);
         SplitDrag.Attach(pane, () => this);
+        pane.ProgressChanged += _ => Window?.UpdateTaskbarProgress();
         s.GotFocus += (_, _) => OnPaneFocused(pane);
         // focus-follows-mouse: the pointer entering a pane focuses it,
         // within a window that is already active.

@@ -102,9 +102,85 @@ internal sealed partial class TerminalTab
                 return true;
             }
 
+            case Native.ActionTag.ProgressReport:
+            {
+                if (!(GhosttyApp.Current?.Config.ProgressStyle ?? true)) return false;
+                var r = action.Payload<Native.ActionProgressReport>();
+                int state = r.State, value = r.Progress;
+                Defer(() => pane.SetProgress(state, value));
+                return true;
+            }
+
+            case Native.ActionTag.DesktopNotification:
+            {
+                if (!(GhosttyApp.Current?.Config.DesktopNotifications ?? true)) return false;
+                var (title, body) = Native.NotificationOf(action);
+                // As macOS: skip it when the user is looking at that terminal.
+                Defer(() =>
+                {
+                    if (IsLookingAt(pane)) return;
+                    Notify(pane, title ?? "", body ?? "");
+                });
+                return true;
+            }
+
+            case Native.ActionTag.CommandFinished:
+            {
+                var f = action.Payload<Native.ActionCommandFinished>();
+                short code = f.ExitCode;
+                var duration = TimeSpan.FromTicks((long)(f.DurationNs / 100));
+                Defer(() => OnCommandFinished(pane, code, duration));
+                return true;
+            }
+
             default:
                 return Window.HandleTabAction(this, action);
         }
+    }
+
+    /// The pane is on screen in the active window and has focus.
+    private bool IsLookingAt(TerminalPane pane) =>
+        Window is { IsActive: true } && _selected && pane == _focused;
+
+    private void Notify(TerminalPane pane, string title, string body)
+    {
+        Helpers.Notifications.Show(title, body, TerminalManager.Instance.IdOf(pane));
+    }
+
+    /// notify-on-command-finish: bell and/or a notification after a slow
+    /// command, with the macOS wording.
+    private void OnCommandFinished(TerminalPane pane, short exitCode, TimeSpan duration)
+    {
+        var config = GhosttyApp.Current?.Config;
+        if (config is null) return;
+        switch (config.NotifyOnCommandFinish)
+        {
+            case "never": return;
+            case "unfocused" when IsLookingAt(pane): return;
+        }
+        if (duration < config.NotifyOnCommandFinishAfter) return;
+
+        uint actions = config.NotifyOnCommandFinishAction;
+        if ((actions & 1) != 0) Window?.OnTabBell(this);
+        if ((actions & 2) != 0)
+        {
+            string title = exitCode < 0 ? "Command Finished" : exitCode == 0 ? "Command Succeeded" : "Command Failed";
+            string took = FormatDuration(duration);
+            string body = exitCode < 0
+                ? $"Command took {took}."
+                : $"Command took {took} and exited with code {exitCode}.";
+            Notify(pane, title, body);
+        }
+    }
+
+    private static string FormatDuration(TimeSpan d)
+    {
+        var parts = new List<string>();
+        if (d.Hours > 0 || d.Days > 0) parts.Add($"{(int)d.TotalHours}h");
+        if (d.Minutes > 0) parts.Add($"{d.Minutes}m");
+        if (d.Seconds > 0) parts.Add($"{d.Seconds}s");
+        if (parts.Count == 0) parts.Add($"{d.Milliseconds}ms");
+        return string.Join(" ", parts);
     }
 
     private void Defer(Action fn) => Content.DispatcherQueue.TryEnqueue(() =>

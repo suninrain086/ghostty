@@ -417,6 +417,43 @@ internal static unsafe partial class Native
         public nint Value;
     }
 
+    // ghostty_action_progress_report_state_e
+    public const int PROGRESS_REMOVE = 0;
+    public const int PROGRESS_SET = 1;
+    public const int PROGRESS_ERROR = 2;
+    public const int PROGRESS_INDETERMINATE = 3;
+    public const int PROGRESS_PAUSE = 4;
+
+    /// ghostty_action_progress_report_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ActionProgressReport
+    {
+        public int State;
+        public sbyte Progress;
+    }
+
+    /// ghostty_action_desktop_notification_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ActionDesktopNotification
+    {
+        public byte* Title;
+        public byte* Body;
+    }
+
+    public static (string? Title, string? Body) NotificationOf(ActionValue action)
+    {
+        var n = action.Payload<ActionDesktopNotification>();
+        return (Utf8(n.Title), Utf8(n.Body));
+    }
+
+    /// ghostty_action_command_finished_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ActionCommandFinished
+    {
+        public short ExitCode;
+        public ulong DurationNs;
+    }
+
     /// ghostty_command_s.
     [StructLayout(LayoutKind.Sequential)]
     public struct Command

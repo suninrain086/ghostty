@@ -50,8 +50,12 @@ public partial class GhosttyApplication : Application
         ghostty.SetColorScheme(SystemIsDark());
 
         _manager = new TerminalManager(DispatcherQueue.GetForCurrentThread());
+        var ui = DispatcherQueue.GetForCurrentThread();
+        Notifications.Activated += id => ui.TryEnqueue(() => _manager.FocusPaneById(id));
+        Notifications.Register();
         _manager.AllWindowsClosed += () =>
         {
+            Notifications.Unregister();
             GhosttyApp.Current?.Dispose();
             Exit();
         };

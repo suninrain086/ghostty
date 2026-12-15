@@ -237,6 +237,7 @@ internal sealed partial class TerminalWindow : Window
             FocusSelected();
         }
         UpdateWindowTitle();
+        UpdateTaskbarProgress();
     }
 
     private void OnTabsChanged()

@@ -49,6 +49,31 @@ internal sealed partial class TerminalWindow
     }
 
     //---------------------------------------------------------------
+    // Taskbar progress
+
+    /// The taskbar button shows the selected tab's progress: the focused
+    /// pane's report, else any pane's.
+    public void UpdateTaskbarProgress()
+    {
+        if (_closed) return;
+        var tab = SelectedTab;
+        (int State, int Value) none = (Native.PROGRESS_REMOVE, -1);
+        var report = tab is null ? none
+            : tab.FocusedPane.Progress.State != Native.PROGRESS_REMOVE ? tab.FocusedPane.Progress
+            : tab.Panes.Select(p => p.Progress).FirstOrDefault(p => p.State != Native.PROGRESS_REMOVE, none);
+        var state = report.State switch
+        {
+            Native.PROGRESS_SET => report.Value >= 0 ? Helpers.TaskbarProgress.State.Normal : Helpers.TaskbarProgress.State.Indeterminate,
+            Native.PROGRESS_ERROR => Helpers.TaskbarProgress.State.Error,
+            Native.PROGRESS_PAUSE => Helpers.TaskbarProgress.State.Paused,
+            Native.PROGRESS_INDETERMINATE => Helpers.TaskbarProgress.State.Indeterminate,
+            _ => Helpers.TaskbarProgress.State.None,
+        };
+        int value = report.Value >= 0 ? report.Value : 100;
+        Helpers.TaskbarProgress.Set(_hwnd, state, value);
+    }
+
+    //---------------------------------------------------------------
     // Decorations
 
     private bool _decorationsHidden;

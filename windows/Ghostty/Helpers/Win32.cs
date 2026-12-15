@@ -112,6 +112,35 @@ internal static unsafe partial class Win32
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool GetCursorPos(out POINT point);
 
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool SetForegroundWindow(nint hwnd);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool ShowWindow(nint hwnd, int cmd);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool IsIconic(nint hwnd);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool AllowSetForegroundWindow(int processId);
+
+    public const int SW_RESTORE = 9;
+    public const int SW_SHOW = 5;
+    public const int SW_HIDE = 0;
+
+    /// Bring a window to the front, restoring it if minimized. Windows
+    /// only lets the foreground process do this, which holds for toast
+    /// clicks, jump list items and hotkeys (they are user input to us).
+    public static void ForceForeground(nint hwnd)
+    {
+        if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+        SetForegroundWindow(hwnd);
+    }
+
     public static bool IsDown(int vk) => (GetKeyState(vk) & 0x8000) != 0;
 
     public static bool IsToggled(int vk) => (GetKeyState(vk) & 1) != 0;

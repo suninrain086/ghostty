@@ -107,6 +107,46 @@ internal sealed class TerminalPane : Grid
         Search = new SearchBar(Surface);
         Search.CloseRequested += () => Surface.PerformAction("end_search");
         Children.Add(Search);
+
+        // OSC 9;4 progress: a thin bar at the top, as macOS
+        // SurfaceProgressBar. The core sends no "done" after a crash, so a
+        // report expires after 15 s without updates (as on macOS).
+        _progress = new ProgressStrip();
+        Children.Add(_progress);
+        _progressTimer.Interval = TimeSpan.FromSeconds(15);
+        _progressTimer.Tick += (_, _) => SetProgress(Native.PROGRESS_REMOVE, -1);
+    }
+
+    private readonly ProgressStrip _progress;
+    private readonly DispatcherTimer _progressTimer = new();
+
+    /// The last OSC 9;4 report: state and 0-100 (or -1 for none).
+    public (int State, int Value) Progress { get; private set; } = (Native.PROGRESS_REMOVE, -1);
+
+    /// Raised when the progress state changed (for the taskbar button).
+    public event Action<TerminalPane>? ProgressChanged;
+
+    public void SetProgress(int state, int value)
+    {
+        _progressTimer.Stop();
+        Progress = (state, value);
+        if (state == Native.PROGRESS_REMOVE)
+        {
+            _progress.Hide();
+            ProgressChanged?.Invoke(this);
+            return;
+        }
+        _progressTimer.Start();
+        // Pause with no value shows full, as macOS.
+        double shown = value >= 0 ? value : state == Native.PROGRESS_PAUSE ? 100 : -1;
+        var color = state switch
+        {
+            Native.PROGRESS_ERROR => Windows.UI.Color.FromArgb(0xFF, 0xFF, 0x45, 0x3A),
+            Native.PROGRESS_PAUSE => Windows.UI.Color.FromArgb(0xFF, 0xFF, 0x9F, 0x0A),
+            _ => (Windows.UI.Color)Application.Current.Resources["SystemAccentColor"],
+        };
+        _progress.Show(shown, color);
+        ProgressChanged?.Invoke(this);
     }
 
     /// The find bar for this pane.

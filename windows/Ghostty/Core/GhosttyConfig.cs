@@ -273,6 +273,19 @@ internal sealed unsafe class GhosttyConfig : IDisposable
         _ => null,
     };
 
+    public bool DesktopNotifications => GetBool("desktop-notifications", true);
+
+    public bool ProgressStyle => GetBool("progress-style", true);
+
+    /// "never", "unfocused" or "always".
+    public string NotifyOnCommandFinish => GetString("notify-on-command-finish") ?? "never";
+
+    /// notify-on-command-finish-action bits: 1 bell, 2 notify.
+    public uint NotifyOnCommandFinishAction => GetUInt("notify-on-command-finish-action", 1);
+
+    public TimeSpan NotifyOnCommandFinishAfter =>
+        TimeSpan.FromMilliseconds(GetULong("notify-on-command-finish-after", 5000));
+
     /// "always", "auto" or "never"; see drag-handle.
     public string DragHandle => GetString("drag-handle") ?? "auto";
 

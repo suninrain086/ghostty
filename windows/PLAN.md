@@ -189,12 +189,17 @@ windows/                     # 与 macos/ 平级
 
 Quick Terminal + 全局快捷键、命令面板、搜索、链接悬停、进度条与任务栏进度、Toast 通知、透明与 Mica/Acrylic、全屏与装饰切换、About、打开配置、Inspector、资源管理器右键菜单、跳转列表。
 
-**M4 进度**：
+**M4 状态：除 Inspector 外已完成。**
 
-- 本机实测通过：全屏（Ctrl+Enter）、隐藏窗口装饰、最大化；`background-opacity` + `background-blur`（亚克力），全屏下仍透明（与 Linux 一致）；toggle_background_opacity；搜索浮层（右上角，计数、上下一个、Esc）；命令面板（Ctrl+Shift+P，命令带快捷键、按词过滤、运行命令、"Focus:" 跳到任意终端）；OSC 9;4 进度条（分屏顶部 2 DIP 细线）与任务栏按钮进度（含错误状态）；OSC 9 桌面通知（Windows App SDK Toast，正在看该终端时不弹）。
-- 已实现、待实测：Quick Terminal（`toggle_quick_terminal`，按 position/size/screen 停靠、滑入滑出、失焦自动隐藏）；`global:` 全局快捷键（低级键盘钩子 → `ghostty_app_key`）；Toast 点击回到对应终端；`notify-on-command-finish`。测试时锁屏中断。
-- 实测发现：本机 Windows 处于"请勿打扰"，Toast 只进通知中心不弹出；Ctrl+Shift+F（默认 start_search）收不到，与 Ctrl+Shift+W/E 一样被其他程序拦截。
-- 未做：About 窗口、资源管理器右键菜单、跳转列表、Inspector。
+- 本机实测通过：全屏（Ctrl+Enter）、隐藏窗口装饰、最大化；`background-opacity` + `background-blur`（亚克力），全屏下仍透明（与 Linux 一致）；toggle_background_opacity；搜索浮层（右上角，计数、上下一个、Esc）；命令面板（Ctrl+Shift+P，命令带快捷键、按词过滤、运行命令、"Focus:" 跳到任意终端，另有 About 和资源管理器菜单开关）；OSC 9;4 进度条（分屏顶部细线）与任务栏按钮进度（含错误状态）；OSC 9 桌面通知（Windows App SDK Toast，正在看该终端时不弹）。
+- Quick Terminal：`global:` 快捷键（低级键盘钩子 → `ghostty_app_key`）在其他程序前台时唤出，按 position/size/screen 停靠、滑入滑出、获得焦点可输入，再按一次收起；`quick-terminal-autohide = true` 时点别处自动收起（非 macOS 默认关，与核心一致）；隐藏期间终端保留。
+- About 窗口（版本链接到 release notes 或 commit、构建模式、文档和 GitHub 链接）；应用图标（`Assets/Ghostty.ico`）。
+- 单实例：第二次启动把参数转给正在运行的进程（`AppInstance` 重定向）后退出；支持 `--new-window`、`--new-tab`、`--working-directory=`。
+- 任务栏跳转列表：New Window、New Tab（对应 macOS Dock 菜单）。
+- 资源管理器右键"Open in Ghostty"（文件夹和文件夹空白处，HKCU，无需管理员），从命令面板安装/移除，默认不安装。
+- 待用户验证：点击 Toast 回到对应终端、`notify-on-command-finish`——本机开着"请勿打扰"，Toast 只进通知中心，无法点击测试。
+- **Inspector 推迟到 M5**：核心已在 Windows 上编译 imgui 的 OpenGL3 后端，但嵌入式 API 只有 Metal 入口。做法是新增 `ghostty_inspector_opengl_*`（或 D3D11）导出，宿主为 inspector 建一个渲染目标并走与终端相同的 DXGI 呈现。M5 会把终端换成 D3D11，所以 Inspector 直接按 D3D11 做（imgui 自带 `imgui_impl_dx11`），避免做两遍。
+- 实测发现：Ctrl+Shift+F（默认 start_search）收不到，与 Ctrl+Shift+W/E 一样被本机其他程序拦截。
 
 ### M5 原生 D3D11 渲染后端（约 3–4 周，M1 之后可并行）
 

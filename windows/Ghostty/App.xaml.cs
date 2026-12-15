@@ -61,7 +61,15 @@ public partial class GhosttyApplication : Application
             Exit();
         };
 
-        if (!SessionStore.Restore(_manager)) _manager.NewWindow();
+        Program.SetDispatcher(DispatcherQueue.GetForCurrentThread());
+        Program.Redirected += OpenFromLaunch;
+
+        // A launch asking for a directory (Explorer menu) opens that, not
+        // the saved layout.
+        var launch = ShellIntegration.Parse(Environment.GetCommandLineArgs().Skip(1).ToArray());
+        if (launch.WorkingDirectory is not null) _manager.NewWindow(workingDirectory: launch.WorkingDirectory);
+        else if (!SessionStore.Restore(_manager)) _manager.NewWindow();
+        _ = ShellIntegration.SetJumpListAsync();
 
         // global: keybinds (for example toggle_quick_terminal), now and
         // after every config reload.
@@ -103,4 +111,20 @@ public partial class GhosttyApplication : Application
     }
 
     private TerminalManager? _manager;
+
+    /// Another launch (jump list, Explorer menu, running Ghostty again).
+    private void OpenFromLaunch(string[] args)
+    {
+        if (_manager is null) return;
+        var r = ShellIntegration.Parse(args);
+        if (r.NewTab && _manager.MainWindow is { } main)
+        {
+            main.NewTab(inheritFrom: r.WorkingDirectory is null ? main.SelectedTab : null, workingDirectory: r.WorkingDirectory);
+            Win32.ForceForeground(main.Hwnd);
+            main.Activate();
+            return;
+        }
+        var w = _manager.NewWindow(workingDirectory: r.WorkingDirectory);
+        Win32.ForceForeground(w.Hwnd);
+    }
 }

@@ -81,14 +81,15 @@ internal sealed class TerminalManager
         _quick is { IsClosed: false } q ? _windows.Append(q) : _windows;
 
     /// A new window with one tab, cascaded from the main window.
-    public TerminalWindow NewWindow(TerminalTab? inheritFrom = null)
+    public TerminalWindow NewWindow(TerminalTab? inheritFrom = null, string? workingDirectory = null)
     {
         var from = MainWindow;
         var window = CreateWindow();
         var tab = new TerminalTab(new TerminalSurface.Options
         {
-            InheritFrom = inheritFrom?.Surface.Handle ?? 0,
+            InheritFrom = workingDirectory is null ? inheritFrom?.Surface.Handle ?? 0 : 0,
             Context = Native.SURFACE_CONTEXT_WINDOW,
+            WorkingDirectory = workingDirectory,
         });
         AttachTab(window, tab, 0);
         if (from is not null) Cascade(window, from);

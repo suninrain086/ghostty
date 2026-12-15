@@ -454,6 +454,18 @@ internal static unsafe partial class Native
         public ulong DurationNs;
     }
 
+    /// ghostty_info_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Info
+    {
+        public int BuildMode;
+        public byte* Version;
+        public nuint VersionLen;
+    }
+
+    [LibraryImport(Lib)]
+    public static partial Info ghostty_info();
+
     /// ghostty_command_s.
     [StructLayout(LayoutKind.Sequential)]
     public struct Command

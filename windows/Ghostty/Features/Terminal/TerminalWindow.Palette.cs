@@ -63,6 +63,21 @@ internal sealed partial class TerminalWindow
             }
         }
 
+        // Host commands the core does not list.
+        options.Add(new CommandOption
+        {
+            Title = "About Ghostty",
+            Description = "Show the version and links to the docs.",
+            Run = About.AboutWindow.Show,
+        });
+        bool menu = Helpers.ShellIntegration.ExplorerMenuInstalled();
+        options.Add(new CommandOption
+        {
+            Title = menu ? "Remove \"Open in Ghostty\" from Explorer" : "Add \"Open in Ghostty\" to Explorer",
+            Description = "The folder right-click menu in File Explorer.",
+            Run = menu ? Helpers.ShellIntegration.UninstallExplorerMenu : Helpers.ShellIntegration.InstallExplorerMenu,
+        });
+
         // Jump to any terminal in any window.
         foreach (var window in TerminalManager.Instance.AllWindows.Where(w => !w.IsClosed))
         {

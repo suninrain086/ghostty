@@ -189,6 +189,13 @@ windows/                     # 与 macos/ 平级
 
 Quick Terminal + 全局快捷键、命令面板、搜索、链接悬停、进度条与任务栏进度、Toast 通知、透明与 Mica/Acrylic、全屏与装饰切换、About、打开配置、Inspector、资源管理器右键菜单、跳转列表。
 
+**M4 进度**：
+
+- 本机实测通过：全屏（Ctrl+Enter）、隐藏窗口装饰、最大化；`background-opacity` + `background-blur`（亚克力），全屏下仍透明（与 Linux 一致）；toggle_background_opacity；搜索浮层（右上角，计数、上下一个、Esc）；命令面板（Ctrl+Shift+P，命令带快捷键、按词过滤、运行命令、"Focus:" 跳到任意终端）；OSC 9;4 进度条（分屏顶部 2 DIP 细线）与任务栏按钮进度（含错误状态）；OSC 9 桌面通知（Windows App SDK Toast，正在看该终端时不弹）。
+- 已实现、待实测：Quick Terminal（`toggle_quick_terminal`，按 position/size/screen 停靠、滑入滑出、失焦自动隐藏）；`global:` 全局快捷键（低级键盘钩子 → `ghostty_app_key`）；Toast 点击回到对应终端；`notify-on-command-finish`。测试时锁屏中断。
+- 实测发现：本机 Windows 处于"请勿打扰"，Toast 只进通知中心不弹出；Ctrl+Shift+F（默认 start_search）收不到，与 Ctrl+Shift+W/E 一样被其他程序拦截。
+- 未做：About 窗口、资源管理器右键菜单、跳转列表、Inspector。
+
 ### M5 原生 D3D11 渲染后端（约 3–4 周，M1 之后可并行）
 
 D3D11 `GraphicsAPI` 实现、HLSL shader、自定义 shader 的 HLSL 输出、移除 WGL。按 interop 路径的截图做像素对比回归。

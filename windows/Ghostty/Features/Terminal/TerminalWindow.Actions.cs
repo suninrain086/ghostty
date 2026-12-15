@@ -110,6 +110,10 @@ internal sealed partial class TerminalWindow
                 Defer(ToggleMaximize);
                 return true;
 
+            case Native.ActionTag.ToggleCommandPalette:
+                Defer(() => ToggleCommandPalette(tab));
+                return true;
+
             case Native.ActionTag.ToggleFullscreen:
                 Defer(ToggleFullscreen);
                 return true;

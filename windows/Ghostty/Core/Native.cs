@@ -417,6 +417,41 @@ internal static unsafe partial class Native
         public nint Value;
     }
 
+    /// ghostty_command_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Command
+    {
+        public byte* ActionKey;
+        public byte* Action;
+        public byte* Title;
+        public byte* Description;
+    }
+
+    /// ghostty_config_command_list_s.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CommandList
+    {
+        public Command* Commands;
+        public nuint Len;
+    }
+
+    // ghostty_input_trigger_tag_e
+    public const int TRIGGER_PHYSICAL = 0;
+    public const int TRIGGER_UNICODE = 1;
+    public const int TRIGGER_CATCH_ALL = 2;
+
+    /// ghostty_input_trigger_s (12 bytes): tag, key union (u32), mods.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Trigger
+    {
+        public int Tag;
+        public uint Key;
+        public Mods Mods;
+    }
+
+    [LibraryImport(Lib)]
+    public static partial Trigger ghostty_config_trigger(nint config, byte* action, nuint len);
+
     /// ghostty_action_pwd_s.
     [StructLayout(LayoutKind.Sequential)]
     public struct ActionPwd

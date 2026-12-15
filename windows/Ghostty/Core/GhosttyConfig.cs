@@ -211,6 +211,68 @@ internal sealed unsafe class GhosttyConfig : IDisposable
     /// "auto", "client", "server" or "none".
     public string WindowDecoration => GetString("window-decoration") ?? "auto";
 
+    public readonly record struct PaletteCommand(string ActionKey, string Action, string Title, string? Description);
+
+    /// command-palette-entry, which the core fills with defaults.
+    public List<PaletteCommand> CommandPaletteEntries()
+    {
+        var result = new List<PaletteCommand>();
+        Native.CommandList list = default;
+        if (!Get("command-palette-entry", &list)) return result;
+        for (nuint i = 0; i < list.Len; i++)
+        {
+            var c = list.Commands[i];
+            result.Add(new PaletteCommand(
+                Native.Utf8(c.ActionKey) ?? "",
+                Native.Utf8(c.Action) ?? "",
+                Native.Utf8(c.Title) ?? "",
+                Native.Utf8(c.Description) is { Length: > 0 } d ? d : null));
+        }
+        return result;
+    }
+
+    /// The keybind for an action, as "Ctrl+Shift+T", or null.
+    public string? ShortcutFor(string action)
+    {
+        if (Handle == 0 || string.IsNullOrEmpty(action)) return null;
+        int len = System.Text.Encoding.UTF8.GetByteCount(action);
+        byte* buf = stackalloc byte[len + 1];
+        System.Text.Encoding.UTF8.GetBytes(action, new Span<byte>(buf, len));
+        buf[len] = 0;
+        var t = Native.ghostty_config_trigger(Handle, buf, (nuint)len);
+        string? key = t.Tag switch
+        {
+            Native.TRIGGER_UNICODE when t.Key != 0 => char.ConvertFromUtf32((int)t.Key).ToUpperInvariant(),
+            Native.TRIGGER_PHYSICAL when t.Key != 0 => PhysicalKeyName((int)t.Key),
+            _ => null,
+        };
+        if (key is null) return null;
+        var parts = new List<string>();
+        if (t.Mods.HasFlag(Native.Mods.Ctrl)) parts.Add("Ctrl");
+        if (t.Mods.HasFlag(Native.Mods.Alt)) parts.Add("Alt");
+        if (t.Mods.HasFlag(Native.Mods.Shift)) parts.Add("Shift");
+        if (t.Mods.HasFlag(Native.Mods.Super)) parts.Add("Win");
+        parts.Add(key);
+        return string.Join("+", parts);
+    }
+
+    /// Names for ghostty_input_key_e values (include/ghostty.h order).
+    private static string? PhysicalKeyName(int k) => k switch
+    {
+        1 => "`", 2 => "\\", 3 => "[", 4 => "]", 5 => ",",
+        >= 6 and <= 15 => ((char)('0' + k - 6)).ToString(),
+        16 => "=",
+        >= 20 and <= 45 => ((char)('A' + k - 20)).ToString(),
+        46 => "-", 47 => ".", 48 => "'", 49 => ";", 50 => "/",
+        53 => "Backspace", 58 => "Enter", 63 => "Space", 64 => "Tab",
+        68 => "Delete", 69 => "End", 71 => "Home", 72 => "Insert",
+        73 => "PageDown", 74 => "PageUp",
+        75 => "Down", 76 => "Left", 77 => "Right", 78 => "Up",
+        120 => "Esc",
+        >= 121 and <= 145 => "F" + (k - 120),
+        _ => null,
+    };
+
     /// "always", "auto" or "never"; see drag-handle.
     public string DragHandle => GetString("drag-handle") ?? "auto";
 

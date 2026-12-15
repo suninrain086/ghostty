@@ -113,6 +113,9 @@ internal static unsafe partial class Win32
     public static partial bool GetCursorPos(out POINT point);
 
     [LibraryImport("user32.dll")]
+    public static partial nint GetWindow(nint hwnd, uint cmd);
+
+    [LibraryImport("user32.dll")]
     private static partial nint MonitorFromPoint(POINT pt, uint flags);
 
     [LibraryImport("shcore.dll")]
@@ -151,8 +154,39 @@ internal static unsafe partial class Win32
     public static void ForceForeground(nint hwnd)
     {
         if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
-        SetForegroundWindow(hwnd);
+        if (SetForegroundWindow(hwnd) && GetForegroundWindow() == hwnd) return;
+
+        // Windows refuses when another process is in front, even right after
+        // the user pressed our global hotkey. Joining the foreground thread's
+        // input queue for the call lets it through.
+        nint fg = GetForegroundWindow();
+        uint fgThread = GetWindowThreadProcessId(fg, out _);
+        uint self = GetCurrentThreadId();
+        bool attached = fgThread != 0 && fgThread != self && AttachThreadInput(self, fgThread, true);
+        try
+        {
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+        }
+        finally
+        {
+            if (attached) AttachThreadInput(self, fgThread, false);
+        }
     }
+
+    [LibraryImport("user32.dll")]
+    private static partial uint GetWindowThreadProcessId(nint hwnd, out uint pid);
+
+    [LibraryImport("kernel32.dll")]
+    private static partial uint GetCurrentThreadId();
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool AttachThreadInput(uint from, uint to, [MarshalAs(UnmanagedType.Bool)] bool attach);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool BringWindowToTop(nint hwnd);
 
     public static bool IsDown(int vk) => (GetKeyState(vk) & 0x8000) != 0;
 

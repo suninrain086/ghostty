@@ -294,8 +294,9 @@ internal sealed unsafe class GhosttyConfig : IDisposable
 
     public double QuickTerminalAnimationDuration => GetDouble("quick-terminal-animation-duration", 0.2);
 
-    /// Hide the quick terminal when it loses focus.
-    public bool QuickTerminalAutohide => GetBool("quick-terminal-autohide", true);
+    /// Hide the quick terminal when it loses focus (off by default outside
+    /// macOS, as in the core).
+    public bool QuickTerminalAutohide => GetBool("quick-terminal-autohide", false);
 
     /// One axis of quick-terminal-size: a share of the screen (0-100) or
     /// pixels; null when unset.

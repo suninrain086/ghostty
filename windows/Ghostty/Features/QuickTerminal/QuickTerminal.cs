@@ -38,10 +38,14 @@ internal sealed class QuickTerminal
         var tab = new TerminalTab(new TerminalSurface.Options { Context = Native.SURFACE_CONTEXT_WINDOW });
         w.AddTab(tab, 0, select: true);
         w.MakeQuick();
-        w.Deactivated += () =>
+        w.Deactivated += OnFocusLost;
+        ForegroundWatcher.Start(hwnd =>
         {
-            if (_visible && !_animating && (GhosttyApp.Current?.Config.QuickTerminalAutohide ?? true)) Hide();
-        };
+            // Another window came to the front. WinUI does not always send
+            // the quick window a deactivation (it is topmost and stays on
+            // top), so watch the foreground window directly.
+            if (_window is { IsClosed: false } q && hwnd != q.Hwnd && !IsOwnedBy(hwnd, q.Hwnd)) OnFocusLost();
+        });
         w.Closed += (_, _) =>
         {
             // The terminal exited (or close_window): start fresh next time.
@@ -50,6 +54,23 @@ internal sealed class QuickTerminal
         };
         _window = w;
         return w;
+    }
+
+    private void OnFocusLost()
+    {
+        if (_visible && !_animating && (GhosttyApp.Current?.Config.QuickTerminalAutohide ?? false)) Hide();
+    }
+
+    /// Dialogs and flyouts of the quick window are separate top-level
+    /// windows owned by it; focusing them is not leaving it.
+    private static bool IsOwnedBy(nint hwnd, nint owner)
+    {
+        for (int i = 0; i < 8 && hwnd != 0; i++)
+        {
+            if (hwnd == owner) return true;
+            hwnd = Win32.GetWindow(hwnd, 4 /* GW_OWNER */);
+        }
+        return false;
     }
 
     public void Show()

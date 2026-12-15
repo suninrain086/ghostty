@@ -286,6 +286,41 @@ internal sealed unsafe class GhosttyConfig : IDisposable
     public TimeSpan NotifyOnCommandFinishAfter =>
         TimeSpan.FromMilliseconds(GetULong("notify-on-command-finish-after", 5000));
 
+    /// "top", "bottom", "left", "right" or "center".
+    public string QuickTerminalPosition => GetString("quick-terminal-position") ?? "top";
+
+    /// "main", "mouse" or "macos-menu-bar" (treated as main).
+    public string QuickTerminalScreen => GetString("quick-terminal-screen") ?? "main";
+
+    public double QuickTerminalAnimationDuration => GetDouble("quick-terminal-animation-duration", 0.2);
+
+    /// Hide the quick terminal when it loses focus.
+    public bool QuickTerminalAutohide => GetBool("quick-terminal-autohide", true);
+
+    /// One axis of quick-terminal-size: a share of the screen (0-100) or
+    /// pixels; null when unset.
+    public readonly record struct QuickSize(bool Percent, double Value)
+    {
+        public double Of(double parent) => Percent ? parent * Value / 100.0 : Value;
+    }
+
+    public (QuickSize? Primary, QuickSize? Secondary) QuickTerminalSize
+    {
+        get
+        {
+            // ghostty_config_quick_terminal_size_s: two {tag, f32|u32} pairs.
+            int* v = stackalloc int[4];
+            if (!Get("quick-terminal-size", v)) return (null, null);
+            static QuickSize? One(int tag, int raw) => tag switch
+            {
+                1 => new QuickSize(true, BitConverter.Int32BitsToSingle(raw)),
+                2 => new QuickSize(false, (uint)raw),
+                _ => null,
+            };
+            return (One(v[0], v[1]), One(v[2], v[3]));
+        }
+    }
+
     /// "always", "auto" or "never"; see drag-handle.
     public string DragHandle => GetString("drag-handle") ?? "auto";
 

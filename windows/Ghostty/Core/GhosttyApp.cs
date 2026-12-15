@@ -253,6 +253,10 @@ internal sealed unsafe partial class GhosttyApp : IDisposable
                 return true;
             }
 
+            case Native.ActionTag.ToggleQuickTerminal:
+                self._dispatcher.TryEnqueue(() => Features.QuickTerminal.QuickTerminal.Instance.Toggle());
+                return true;
+
             case Native.ActionTag.NewTab when target.Tag == Native.TARGET_APP:
                 self._dispatcher.TryEnqueue(() => self.AppAction?.Invoke(action.Tag, 0));
                 return true;

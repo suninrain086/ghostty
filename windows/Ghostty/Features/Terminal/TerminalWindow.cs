@@ -120,8 +120,12 @@ internal sealed partial class TerminalWindow : Window
             bool active = e.WindowActivationState != WindowActivationState.Deactivated;
             IsActive = active;
             GhosttyApp.Current?.SetFocus(active);
-            if (!active) return;
-            TerminalManager.Instance.OnWindowActivated(this);
+            if (!active)
+            {
+                RaiseDeactivated();
+                return;
+            }
+            if (!IsQuick) TerminalManager.Instance.OnWindowActivated(this);
             // The bell marks the title; clear it once the user is back.
             if (SelectedTab is { } tab) tab.BellMarked = false;
         };

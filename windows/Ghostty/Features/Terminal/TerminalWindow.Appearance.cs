@@ -49,6 +49,36 @@ internal sealed partial class TerminalWindow
     }
 
     //---------------------------------------------------------------
+    // Quick terminal
+
+    /// True for the quick terminal window.
+    public bool IsQuick { get; private set; }
+
+    /// Raised when the window stops being the active window.
+    public event Action? Deactivated;
+
+    internal void RaiseDeactivated() => Deactivated?.Invoke();
+
+    /// Turn this into the quick terminal window: no title bar or border,
+    /// always on top, not in the taskbar or Alt+Tab, never closed by undo.
+    public void MakeQuick()
+    {
+        IsQuick = true;
+        _discardOnClose = true;
+        if (AppWindow.Presenter is OverlappedPresenter p)
+        {
+            p.SetBorderAndTitleBar(false, false);
+            p.IsAlwaysOnTop = true;
+            p.IsResizable = false;
+            p.IsMaximizable = false;
+            p.IsMinimizable = false;
+        }
+        AppWindow.IsShownInSwitchers = false;
+        _decorationsHidden = true;
+        UpdateTitleBar();
+    }
+
+    //---------------------------------------------------------------
     // Taskbar progress
 
     /// The taskbar button shows the selected tab's progress: the focused

@@ -18,7 +18,6 @@ internal sealed partial class TerminalWindow
         "toggle_secure_input",
         "toggle_visibility",
         "check_for_updates",
-        "toggle_quick_terminal",
     ];
 
     public void ToggleCommandPalette(TerminalTab tab)
@@ -65,7 +64,7 @@ internal sealed partial class TerminalWindow
         }
 
         // Jump to any terminal in any window.
-        foreach (var window in TerminalManager.Instance.Windows.Where(w => !w.IsClosed))
+        foreach (var window in TerminalManager.Instance.AllWindows.Where(w => !w.IsClosed))
         {
             foreach (var t in window.Tabs)
             {

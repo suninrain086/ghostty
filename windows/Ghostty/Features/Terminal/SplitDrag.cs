@@ -53,7 +53,7 @@ internal static class SplitDrag
     private static (TerminalPane Pane, TerminalTab Tab, Tree.NewDirection Zone)? Target(TerminalPane source)
     {
         Win32.GetCursorPos(out var pt);
-        foreach (var window in TerminalManager.Instance.Windows)
+        foreach (var window in TerminalManager.Instance.AllWindows)
         {
             if (window.IsClosed || window.SelectedTab is not { } tab) continue;
             foreach (var pane in tab.Panes)

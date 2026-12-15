@@ -638,6 +638,12 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     //---------------------------------------------------------------
     // Keyboard
 
+    /// For the global key hook, which sees keys meant for other apps.
+    internal static Native.Mods CurrentModsForHook() => CurrentMods();
+
+    /// The character a key makes with no modifiers.
+    internal static string? UnshiftedText(uint vk, uint scanCode) => KeyText(vk, scanCode & 0xFF, unmodified: true);
+
     private static Native.Mods CurrentMods()
     {
         var m = Native.Mods.None;

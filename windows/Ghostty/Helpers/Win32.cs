@@ -113,6 +113,19 @@ internal static unsafe partial class Win32
     public static partial bool GetCursorPos(out POINT point);
 
     [LibraryImport("user32.dll")]
+    private static partial nint MonitorFromPoint(POINT pt, uint flags);
+
+    [LibraryImport("shcore.dll")]
+    private static partial int GetDpiForMonitor(nint monitor, int type, out uint dpiX, out uint dpiY);
+
+    /// The scale factor of the monitor containing a screen point.
+    public static double ScaleForPoint(int x, int y)
+    {
+        var mon = MonitorFromPoint(new POINT { x = x, y = y }, 2 /* MONITOR_DEFAULTTONEAREST */);
+        return GetDpiForMonitor(mon, 0 /* MDT_EFFECTIVE_DPI */, out var dx, out _) == 0 ? dx / 96.0 : 1.0;
+    }
+
+    [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool SetForegroundWindow(nint hwnd);
 

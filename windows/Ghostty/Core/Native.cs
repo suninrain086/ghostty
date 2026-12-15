@@ -610,6 +610,15 @@ internal static unsafe partial class Native
     [return: MarshalAs(UnmanagedType.U1)]
     public static partial bool ghostty_app_needs_confirm_quit(nint app);
 
+    /// A key event outside any surface (global keybinds).
+    [LibraryImport(Lib)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool ghostty_app_key(nint app, InputKey key);
+
+    [LibraryImport(Lib)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool ghostty_app_has_global_keybinds(nint app);
+
     // Surface
 
     [LibraryImport(Lib)]

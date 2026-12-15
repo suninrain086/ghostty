@@ -53,13 +53,32 @@ internal sealed class TerminalManager
     // Windows
 
     /// An empty window, not yet shown.
-    public TerminalWindow CreateWindow()
+    public TerminalWindow CreateWindow(bool quick = false)
     {
         var window = new TerminalWindow();
+        if (quick)
+        {
+            // The quick terminal is not a regular window: it is not in the
+            // window list (layout save, quit counting, goto_window), so
+            // closing the last regular window still exits.
+            _quick = window;
+            window.Closed += (_, _) =>
+            {
+                if (_quick == window) _quick = null;
+            };
+            return window;
+        }
         _windows.Add(window);
         window.Closed += (_, _) => OnWindowClosed(window);
         return window;
     }
+
+    private TerminalWindow? _quick;
+
+    /// Regular windows plus the quick terminal, for things that act on
+    /// any terminal (drag and drop, the palette's Focus entries, toasts).
+    public IEnumerable<TerminalWindow> AllWindows =>
+        _quick is { IsClosed: false } q ? _windows.Append(q) : _windows;
 
     /// A new window with one tab, cascaded from the main window.
     public TerminalWindow NewWindow(TerminalTab? inheritFrom = null)
@@ -109,6 +128,7 @@ internal sealed class TerminalManager
         {
             if (_windows.Count > 0) return;
             Log.Info("last window closed, exiting");
+            _quick?.CloseNow();
             _undo.ExpireAll();
             AllWindowsClosed?.Invoke();
         });
@@ -149,7 +169,7 @@ internal sealed class TerminalManager
     /// The topmost other window whose tab strip is under the screen point.
     /// _windows is in most-recently-active order, a fair stand-in for z-order.
     public TerminalWindow? WindowWithStripAt(int x, int y, TerminalWindow except) =>
-        _windows.FirstOrDefault(w => w != except && !w.IsClosed && w.StripContains(x, y));
+        AllWindows.FirstOrDefault(w => w != except && !w.IsClosed && w.StripContains(x, y));
 
     private static void Cascade(TerminalWindow window, TerminalWindow from)
     {
@@ -202,7 +222,7 @@ internal sealed class TerminalManager
     public void FocusPaneById(string id)
     {
         if (!_byId.TryGetValue(id, out var weak) || !weak.TryGetTarget(out var pane)) return;
-        foreach (var w in _windows.Where(w => !w.IsClosed))
+        foreach (var w in AllWindows.Where(w => !w.IsClosed))
         {
             var tab = w.Tabs.FirstOrDefault(t => t.Panes.Contains(pane));
             if (tab is null) continue;

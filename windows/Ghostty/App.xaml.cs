@@ -56,11 +56,17 @@ public partial class GhosttyApplication : Application
         _manager.AllWindowsClosed += () =>
         {
             Notifications.Unregister();
+            Features.GlobalKeybinds.GlobalKeyHook.Remove();
             GhosttyApp.Current?.Dispose();
             Exit();
         };
 
         if (!SessionStore.Restore(_manager)) _manager.NewWindow();
+
+        // global: keybinds (for example toggle_quick_terminal), now and
+        // after every config reload.
+        Features.GlobalKeybinds.GlobalKeyHook.Sync();
+        ghostty.ConfigChanged += Features.GlobalKeybinds.GlobalKeyHook.Sync;
         ghostty.ReportStartupDiagnostics();
     }
 

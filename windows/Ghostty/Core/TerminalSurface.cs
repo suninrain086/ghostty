@@ -14,9 +14,10 @@ namespace Ghostty.Core;
 /// A XAML control hosting one libghostty surface. Plays the role of
 /// SurfaceView in the macOS host.
 ///
-/// M0 presents frames through the CPU path: libghostty renders offscreen
-/// with OpenGL, the host takes each finished frame and copies it into a
-/// WriteableBitmap. M1 replaces this with a DXGI swap chain.
+/// Frames are presented by libghostty's render thread through a DXGI swap
+/// chain attached to a SwapChainPanel. When the swap chain is unavailable
+/// the host takes each finished frame and copies it into a WriteableBitmap
+/// instead (the CPU path).
 internal sealed unsafe partial class TerminalSurface : UserControl
 {
     private readonly Image _image = new()
@@ -35,6 +36,11 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     /// True after a key-down attached its own text, so the matching
     /// CharacterReceived must not send it again.
     private bool _keyHadText;
+
+    /// The inspector while it is visible, 0 otherwise. The core draws it
+    /// on top of every frame; the host opens and closes it and feeds it
+    /// input, focus, size and content scale.
+    private nint _inspector;
 
     /// Raised once the libghostty surface exists.
     public event Action? Created;
@@ -59,7 +65,7 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     public event Action<string?>? LinkHovered;
 
     /// GPU presentation: libghostty's render thread presents into a DXGI
-    /// swap chain attached to this panel. Null when interop is not
+    /// swap chain attached to this panel. Null when the swap chain is not
     /// available; then frames come through the CPU path into _image.
     private SwapChainPanel? _panel;
 
@@ -310,6 +316,8 @@ internal sealed unsafe partial class TerminalSurface : UserControl
         _root = null;
         _ime?.Dispose();
         _ime = null;
+        // The inspector is freed by the core with the surface.
+        _inspector = 0;
         Native.ghostty_surface_free(_surface);
         _surface = 0;
         if (_self.IsAllocated) _self.Free();
@@ -338,6 +346,7 @@ internal sealed unsafe partial class TerminalSurface : UserControl
         if (scale == _scale || _surface == 0) return;
         _scale = scale;
         Native.ghostty_surface_set_content_scale(_surface, _scale, _scale);
+        if (_inspector != 0) Native.ghostty_inspector_set_content_scale(_inspector, _scale, _scale);
         UpdateSize();
     }
 
@@ -351,11 +360,48 @@ internal sealed unsafe partial class TerminalSurface : UserControl
         uint w = (uint)Math.Max(1, Math.Round(ActualWidth * _scale));
         uint h = (uint)Math.Max(1, Math.Round(ActualHeight * _scale));
         Native.ghostty_surface_set_size(_surface, w, h);
+        if (_inspector != 0) Native.ghostty_inspector_set_size(_inspector, w, h);
     }
 
     private void SetFocus(bool focused)
     {
         if (_surface != 0) Native.ghostty_surface_set_focus(_surface, focused);
+        if (_inspector != 0) Native.ghostty_inspector_set_focus(_inspector, focused);
+    }
+
+    //---------------------------------------------------------------
+    // Inspector
+
+    /// Show or hide the inspector. The core draws it on top of every
+    /// frame of this surface, on the render thread.
+    private void SetInspectorVisible(bool visible)
+    {
+        if (_surface == 0) return;
+        if (visible)
+        {
+            if (_inspector != 0) return;
+            nint inspector = Native.ghostty_surface_inspector(_surface);
+            if (inspector == 0) return;
+            if (!Native.ghostty_inspector_d3d11_init(inspector))
+            {
+                Native.ghostty_inspector_free(_surface);
+                return;
+            }
+            _inspector = inspector;
+            Native.ghostty_inspector_set_content_scale(inspector, _scale, _scale);
+            UpdateSize();
+            Native.ghostty_inspector_set_focus(inspector, true);
+            Native.ghostty_surface_refresh(_surface);
+        }
+        else
+        {
+            if (_inspector == 0) return;
+            // Stop the core drawing it first, then free it.
+            Native.ghostty_inspector_d3d11_shutdown(_inspector);
+            Native.ghostty_inspector_free(_surface);
+            _inspector = 0;
+            Native.ghostty_surface_refresh(_surface);
+        }
     }
 
     //---------------------------------------------------------------
@@ -438,6 +484,24 @@ internal sealed unsafe partial class TerminalSurface : UserControl
                 OnUi(() => ChildExited?.Invoke(info));
                 return true;
             }
+
+            case Native.ActionTag.Inspector:
+            {
+                // ghostty_action_inspector_e: 0 toggle, 1 show, 2 hide.
+                int mode = action.Payload<int>();
+                OnUi(() => SetInspectorVisible(mode != 2));
+                return true;
+            }
+
+            case Native.ActionTag.RenderInspector:
+                // The inspector's UI wants a new frame. libghostty can be
+                // calling from its render thread (it is inside a frame
+                // then), so only schedule a render; never draw here.
+                OnUi(() =>
+                {
+                    if (_inspector != 0 && _surface != 0) Native.ghostty_surface_refresh(_surface);
+                });
+                return true;
 
             default:
                 return HostAction?.Invoke(action) ?? false;
@@ -735,6 +799,22 @@ internal sealed unsafe partial class TerminalSurface : UserControl
             return;
         }
 
+        if (_inspector != 0)
+        {
+            // The inspector covers the terminal and gets every key, so the
+            // keybind that opened it would never reach the core to close it
+            // again. Handle that one here.
+            if (!e.KeyStatus.WasKeyDown && IsActionShortcut("inspector:toggle", e))
+            {
+                SetInspectorVisible(false);
+                e.Handled = true;
+                return;
+            }
+            _keyHadText = SendInspectorKey(e, e.KeyStatus.WasKeyDown ? Native.INPUT_REPEAT : Native.INPUT_PRESS);
+            e.Handled = true;
+            return;
+        }
+
         _keyHadText = false;
         var action = e.KeyStatus.WasKeyDown ? Native.INPUT_REPEAT : Native.INPUT_PRESS;
         SendKey(e, action);
@@ -747,9 +827,120 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     {
         if (_surface == 0) return;
         if (IsTextOnlyKey(e)) return;
+        if (_inspector != 0)
+        {
+            SendInspectorKey(e, Native.INPUT_RELEASE);
+            _keyHadText = false;
+            e.Handled = true;
+            return;
+        }
         SendKey(e, Native.INPUT_RELEASE);
         e.Handled = true;
     }
+
+    /// Whether a key event is the keybind for an action, in the host's
+    /// "Ctrl+Shift+T" form (GhosttyConfig.ShortcutFor). Letters, digits
+    /// and punctuation are compared with the key's unmodified character.
+    private static bool IsActionShortcut(string action, KeyRoutedEventArgs e)
+    {
+        string? shortcut = GhosttyApp.Instance.Config.ShortcutFor(action);
+        if (string.IsNullOrEmpty(shortcut)) return false;
+
+        var parts = shortcut.Split('+');
+        var mods = CurrentMods();
+        bool ctrl = false, alt = false, shift = false, super = false;
+        for (int i = 0; i < parts.Length - 1; i++)
+        {
+            switch (parts[i])
+            {
+                case "Ctrl": ctrl = true; break;
+                case "Alt": alt = true; break;
+                case "Shift": shift = true; break;
+                case "Win": super = true; break;
+                default: return false;
+            }
+        }
+        if (ctrl != mods.HasFlag(Native.Mods.Ctrl) ||
+            alt != mods.HasFlag(Native.Mods.Alt) ||
+            shift != mods.HasFlag(Native.Mods.Shift) ||
+            super != mods.HasFlag(Native.Mods.Super)) return false;
+
+        string key = parts[^1];
+        if (key.Length != 1) return false;
+        string? plain = KeyText((uint)e.Key, Scancode(e) & 0xFF, unmodified: true);
+        return plain is { Length: 1 } && string.Equals(plain, key, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// Send a key event to the inspector. Returns true when the key's
+    /// text was sent too, so CharacterReceived does not send it again.
+    private bool SendInspectorKey(KeyRoutedEventArgs e, int action)
+    {
+        uint vk = (uint)e.Key;
+        Native.ghostty_inspector_key(_inspector, action, InspectorKey(vk), CurrentMods());
+        if (action == Native.INPUT_RELEASE) return false;
+
+        string? text = KeyText(vk, Scancode(e) & 0xFF, unmodified: false);
+        if (text is null) return false;
+        byte[] utf8 = Encoding.UTF8.GetBytes(text + "\0");
+        fixed (byte* p = utf8) Native.ghostty_inspector_text(_inspector, p);
+        return true;
+    }
+
+    /// The ghostty key for a Windows virtual key. The inspector only
+    /// needs the keys imgui has names for; everything else is
+    /// unidentified and arrives as text.
+    private static Native.GhosttyKey InspectorKey(uint vk) => (VirtualKey)vk switch
+    {
+        VirtualKey.Back => Native.GhosttyKey.Backspace,
+        VirtualKey.Tab => Native.GhosttyKey.Tab,
+        VirtualKey.Enter => Native.GhosttyKey.Enter,
+        VirtualKey.Shift => Native.GhosttyKey.ShiftLeft,
+        VirtualKey.Control => Native.GhosttyKey.ControlLeft,
+        VirtualKey.Menu => Native.GhosttyKey.AltLeft,
+        VirtualKey.Pause => Native.GhosttyKey.Pause,
+        (VirtualKey)0x14 => Native.GhosttyKey.CapsLock, // VK_CAPITAL
+        VirtualKey.Escape => Native.GhosttyKey.Escape,
+        VirtualKey.Space => Native.GhosttyKey.Space,
+        VirtualKey.PageUp => Native.GhosttyKey.PageUp,
+        VirtualKey.PageDown => Native.GhosttyKey.PageDown,
+        VirtualKey.End => Native.GhosttyKey.End,
+        VirtualKey.Home => Native.GhosttyKey.Home,
+        VirtualKey.Left => Native.GhosttyKey.ArrowLeft,
+        VirtualKey.Up => Native.GhosttyKey.ArrowUp,
+        VirtualKey.Right => Native.GhosttyKey.ArrowRight,
+        VirtualKey.Down => Native.GhosttyKey.ArrowDown,
+        VirtualKey.Insert => Native.GhosttyKey.Insert,
+        VirtualKey.Delete => Native.GhosttyKey.Delete,
+        (VirtualKey)0x90 => Native.GhosttyKey.NumLock, // VK_NUMLOCK
+        VirtualKey.Divide => Native.GhosttyKey.NumpadDivide,
+        VirtualKey.Multiply => Native.GhosttyKey.NumpadMultiply,
+        VirtualKey.Subtract => Native.GhosttyKey.NumpadSubtract,
+        VirtualKey.Add => Native.GhosttyKey.NumpadAdd,
+        VirtualKey.Decimal => Native.GhosttyKey.NumpadDecimal,
+        VirtualKey.Separator => Native.GhosttyKey.NumpadSeparator,
+        (VirtualKey)0xBA => Native.GhosttyKey.Semicolon, // VK_OEM_1
+        (VirtualKey)0xBB => Native.GhosttyKey.Equal, // VK_OEM_PLUS
+        (VirtualKey)0xBC => Native.GhosttyKey.Comma, // VK_OEM_COMMA
+        (VirtualKey)0xBD => Native.GhosttyKey.Minus, // VK_OEM_MINUS
+        (VirtualKey)0xBE => Native.GhosttyKey.Period, // VK_OEM_PERIOD
+        (VirtualKey)0xBF => Native.GhosttyKey.Slash, // VK_OEM_2
+        (VirtualKey)0xC0 => Native.GhosttyKey.Backquote, // VK_OEM_3
+        (VirtualKey)0xDB => Native.GhosttyKey.BracketLeft, // VK_OEM_4
+        (VirtualKey)0xDC => Native.GhosttyKey.Backslash, // VK_OEM_5
+        (VirtualKey)0xDD => Native.GhosttyKey.BracketRight, // VK_OEM_6
+        (VirtualKey)0xDE => Native.GhosttyKey.Quote, // VK_OEM_7
+        // The letter, digit, numpad and function key values are each a
+        // contiguous run in both enums.
+        >= VirtualKey.Number0 and <= VirtualKey.Number9 =>
+            (Native.GhosttyKey)((int)Native.GhosttyKey.Digit0 + (int)vk - (int)VirtualKey.Number0),
+        >= VirtualKey.A and <= VirtualKey.Z =>
+            (Native.GhosttyKey)((int)Native.GhosttyKey.A + (int)vk - (int)VirtualKey.A),
+        >= VirtualKey.NumberPad0 and <= VirtualKey.NumberPad9 =>
+            (Native.GhosttyKey)((int)Native.GhosttyKey.Numpad0 + (int)vk - (int)VirtualKey.NumberPad0),
+        >= VirtualKey.F1 and <= VirtualKey.F24 =>
+            (Native.GhosttyKey)((int)Native.GhosttyKey.F1 + (int)vk - (int)VirtualKey.F1),
+        _ => Native.GhosttyKey.Unidentified,
+    };
 
     private void SendKey(KeyRoutedEventArgs e, int action)
     {
@@ -835,6 +1026,12 @@ internal sealed unsafe partial class TerminalSurface : UserControl
     private void CommitImeText(string text)
     {
         if (_surface == 0) return;
+        if (_inspector != 0)
+        {
+            byte[] nul = Encoding.UTF8.GetBytes(text + "\0");
+            fixed (byte* p = nul) Native.ghostty_inspector_text(_inspector, p);
+            return;
+        }
         byte[] utf8 = Encoding.UTF8.GetBytes(text);
         fixed (byte* p = utf8)
             Native.ghostty_surface_text(_surface, p, (nuint)utf8.Length);
@@ -863,6 +1060,12 @@ internal sealed unsafe partial class TerminalSurface : UserControl
         string s = char.IsLowSurrogate(c) && _pendingHigh != 0 ? new string([_pendingHigh, c]) : c.ToString();
         _pendingHigh = '\0';
 
+        if (_inspector != 0)
+        {
+            byte[] nul = Encoding.UTF8.GetBytes(s + "\0");
+            fixed (byte* p = nul) Native.ghostty_inspector_text(_inspector, p);
+            return;
+        }
         byte[] utf8 = Encoding.UTF8.GetBytes(s);
         fixed (byte* p = utf8)
             Native.ghostty_surface_text(_surface, p, (nuint)utf8.Length);
@@ -879,8 +1082,17 @@ internal sealed unsafe partial class TerminalSurface : UserControl
         if (_surface == 0) return;
         CapturePointer(e.Pointer);
         var pt = e.GetCurrentPoint(this);
-        Native.ghostty_surface_mouse_pos(_surface, pt.Position.X, pt.Position.Y, CurrentMods());
         var button = ButtonOf(pt.Properties.PointerUpdateKind);
+        if (_inspector != 0)
+        {
+            // The inspector covers the terminal, so it gets every press.
+            Native.ghostty_inspector_mouse_pos(_inspector, pt.Position.X, pt.Position.Y);
+            if (button != Native.MouseButton.Unknown)
+                Native.ghostty_inspector_mouse_button(_inspector, Native.MOUSE_PRESS, button, CurrentMods());
+            e.Handled = true;
+            return;
+        }
+        Native.ghostty_surface_mouse_pos(_surface, pt.Position.X, pt.Position.Y, CurrentMods());
         if (button != Native.MouseButton.Unknown)
             Native.ghostty_surface_mouse_button(_surface, Native.MOUSE_PRESS, button, CurrentMods());
         e.Handled = true;
@@ -891,6 +1103,14 @@ internal sealed unsafe partial class TerminalSurface : UserControl
         if (_surface == 0) return;
         var pt = e.GetCurrentPoint(this);
         var button = ButtonOf(pt.Properties.PointerUpdateKind);
+        if (_inspector != 0)
+        {
+            if (button != Native.MouseButton.Unknown)
+                Native.ghostty_inspector_mouse_button(_inspector, Native.MOUSE_RELEASE, button, CurrentMods());
+            ReleasePointerCapture(e.Pointer);
+            e.Handled = true;
+            return;
+        }
         if (button != Native.MouseButton.Unknown)
             Native.ghostty_surface_mouse_button(_surface, Native.MOUSE_RELEASE, button, CurrentMods());
         ReleasePointerCapture(e.Pointer);
@@ -902,6 +1122,12 @@ internal sealed unsafe partial class TerminalSurface : UserControl
         if (_surface == 0) return;
         // Positions are in DIPs; libghostty scales them by the content scale.
         var pt = e.GetCurrentPoint(this);
+        if (_inspector != 0)
+        {
+            Native.ghostty_inspector_mouse_pos(_inspector, pt.Position.X, pt.Position.Y);
+            e.Handled = true;
+            return;
+        }
         Native.ghostty_surface_mouse_pos(_surface, pt.Position.X, pt.Position.Y, CurrentMods());
         e.Handled = true;
     }
@@ -911,6 +1137,18 @@ internal sealed unsafe partial class TerminalSurface : UserControl
         if (_surface == 0) return;
         var props = e.GetCurrentPoint(this).Properties;
         int raw = props.MouseWheelDelta;
+
+        if (_inspector != 0)
+        {
+            // imgui scrolls by wheel notches, positive up.
+            double notches = raw / 120.0;
+            if (props.IsHorizontalMouseWheel)
+                Native.ghostty_inspector_mouse_scroll(_inspector, notches, 0, 0);
+            else
+                Native.ghostty_inspector_mouse_scroll(_inspector, 0, notches, 0);
+            e.Handled = true;
+            return;
+        }
 
         // A mouse wheel moves in whole notches of 120. Precision touchpads
         // and smooth-scrolling mice report smaller steps; for those, pass

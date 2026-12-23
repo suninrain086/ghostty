@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const build_config = @import("../build_config.zig");
 const assert = @import("../quirks.zig").inlineAssert;
 const Allocator = std.mem.Allocator;
 const objc = @import("objc");
@@ -1424,15 +1425,65 @@ pub const Inspector = struct {
     /// Our previous instant used to calculate delta time for animations.
     instant: ?std.Io.Timestamp = null,
 
+    /// Guards the imgui context. The host thread calls the input and
+    /// state callbacks while the render thread draws (D3D11), so every
+    /// method that touches imgui takes this. Never take it and then call
+    /// into the renderer: the renderer takes it while it draws.
+    mutex: std.Io.Mutex = .init,
+
+    /// Mouse button events for the D3D11 backend that imgui has not seen
+    /// yet. With that backend the inspector renders when something asks it
+    /// to, so a click can begin and end between two frames. The events are
+    /// held and replayed over the passes of the next frame, which needs a
+    /// frame between "the mouse is here" and "the button went down" and a
+    /// frame between down and up. See `renderD3D11`.
+    pending_buttons: [8]PendingButton = undefined,
+    pending_buttons_len: usize = 0,
+
+    /// A mouse position arrived that no frame has seen yet.
+    position_unseen: bool = false,
+
+    const PendingButton = struct {
+        /// The imgui mouse button (ImGuiMouseButton_*).
+        index: c_int,
+        down: bool,
+    };
+
     const Backend = enum {
         metal,
+        d3d11,
 
         pub fn deinit(self: Backend) void {
             switch (self) {
                 .metal => if (builtin.target.os.tag.isDarwin()) cimgui.ImGui_ImplMetal_Shutdown(),
+                .d3d11 => if (builtin.target.os.tag == .windows) cimgui.ImGui_ImplDX11_Shutdown(),
             }
         }
     };
+
+    fn lock(self: *Inspector) void {
+        self.mutex.lockUncancelable(global.io());
+    }
+
+    fn unlock(self: *Inspector) void {
+        self.mutex.unlock(global.io());
+    }
+
+    /// Take the surface renderer's immediate context (D3D11). The imgui
+    /// backend creates and destroys its device objects and sets context
+    /// state, which only the render thread may do while it is not
+    /// drawing, so those calls run with this held and then the imgui
+    /// lock. Always in that order: the render thread takes them in that
+    /// order when it draws the inspector. No-op for other renderers.
+    fn lockContext(self: *Inspector) void {
+        if (comptime build_config.renderer != .d3d11) return;
+        self.surface.core_surface.renderer.api.lockContext();
+    }
+
+    fn unlockContext(self: *Inspector) void {
+        if (comptime build_config.renderer != .d3d11) return;
+        self.surface.core_surface.renderer.api.unlockContext();
+    }
 
     pub fn init(surface: *Surface) !Inspector {
         const ig_ctx = cimgui.c.ImGui_CreateContext(null) orelse return error.OutOfMemory;
@@ -1454,6 +1505,14 @@ pub const Inspector = struct {
     }
 
     pub fn deinit(self: *Inspector) void {
+        // Stop the renderer drawing this inspector before anything is
+        // released. This waits for a frame that is drawing it to finish.
+        self.unregisterD3D11();
+
+        self.lockContext();
+        defer self.unlockContext();
+        self.lock();
+        defer self.unlock();
         self.surface.core_surface.deactivateInspector();
         cimgui.c.ImGui_SetCurrentContext(self.ig_ctx);
         if (self.backend) |v| v.deinit();
@@ -1468,6 +1527,8 @@ pub const Inspector = struct {
     /// Initialize the inspector for a metal backend.
     pub fn initMetal(self: *Inspector, device: objc.Object) bool {
         defer device.msgSend(void, objc.sel("release"), .{});
+        self.lock();
+        defer self.unlock();
         cimgui.c.ImGui_SetCurrentContext(self.ig_ctx);
 
         if (self.backend) |v| {
@@ -1496,6 +1557,9 @@ pub const Inspector = struct {
         }
         assert(self.backend == .metal);
         //log.debug("render", .{});
+
+        self.lock();
+        defer self.unlock();
 
         // Setup our imgui frame. We need to render multiple frames to ensure
         // ImGui completes all its state processing. I don't know how to fix
@@ -1530,8 +1594,136 @@ pub const Inspector = struct {
         );
     }
 
+    /// Initialize the inspector for the D3D11 backend. The device and its
+    /// immediate context belong to the surface's renderer, so unlike
+    /// Metal the host passes nothing. Once initialized the core draws the
+    /// inspector on the render thread, on top of every frame.
+    pub fn initD3D11(self: *Inspector) bool {
+        if (comptime build_config.renderer != .d3d11) return false;
+
+        // Nothing may be drawing the inspector while its backend is
+        // reinitialized.
+        self.unregisterD3D11();
+
+        {
+            // Wait for a frame that is being drawn to finish, then create
+            // the imgui device objects.
+            self.lockContext();
+            defer self.unlockContext();
+            self.lock();
+            defer self.unlock();
+            cimgui.c.ImGui_SetCurrentContext(self.ig_ctx);
+
+            if (self.backend) |v| {
+                v.deinit();
+                self.backend = null;
+            }
+
+            const api = &self.surface.core_surface.renderer.api;
+            if (!cimgui.ImGui_ImplDX11_Init(api.device.device.?, api.device.context.?)) {
+                log.warn("failed to initialize d3d11 backend", .{});
+                return false;
+            }
+            self.backend = .d3d11;
+        }
+
+        // Registered last and without our lock: the renderer takes the
+        // lock when it draws, and we must never hold it while asking the
+        // renderer for something.
+        self.surface.core_surface.renderer.api.setInspector(self, renderD3D11);
+
+        log.debug("initialized d3d11 backend", .{});
+        return true;
+    }
+
+    /// Stop the renderer drawing the inspector. No-op unless the D3D11
+    /// backend is the one in use. Waits for a frame that is drawing the
+    /// inspector to finish.
+    fn unregisterD3D11(self: *Inspector) void {
+        if (comptime build_config.renderer != .d3d11) return;
+        if (self.backend != .d3d11) return;
+        self.surface.core_surface.renderer.api.setInspector(null, null);
+    }
+
+    /// Shut down the D3D11 backend. The inspector stays alive; the host
+    /// frees it separately.
+    pub fn shutdownD3D11(self: *Inspector) void {
+        if (comptime build_config.renderer != .d3d11) return;
+        self.unregisterD3D11();
+
+        // Wait for a frame that is being drawn to finish, then destroy
+        // the imgui device objects.
+        self.lockContext();
+        defer self.unlockContext();
+        self.lock();
+        defer self.unlock();
+        if (self.backend) |v| {
+            v.deinit();
+            self.backend = null;
+        }
+    }
+
+    /// Draw the inspector. Registered with the renderer, which calls it
+    /// on the render thread with the frame's target bound.
+    fn renderD3D11(userdata: *anyopaque, width: u32, height: u32) void {
+        if (comptime build_config.renderer != .d3d11) return;
+        const self: *Inspector = @ptrCast(@alignCast(userdata));
+
+        self.lock();
+        defer self.unlock();
+        cimgui.c.ImGui_SetCurrentContext(self.ig_ctx);
+
+        // The frame target is the authority on how big the screen is.
+        const io: *cimgui.c.ImGuiIO = cimgui.c.ImGui_GetIO();
+        io.DisplaySize = .{ .x = @floatFromInt(width), .y = @floatFromInt(height) };
+
+        // Replay the mouse button events held since the last frame. imgui
+        // needs a frame between "the mouse is over a widget" and "the
+        // button went down", and a frame between down and up, so:
+        //
+        //   1. a pass with a new mouse position alone (only when a press
+        //      came with it), so that the widget under it is hovered;
+        //   2. a pass with the buttons pressed;
+        //   3. a pass with the buttons released, when any are held.
+        //
+        // Passes 2 and 3 are the two passes the Metal backend renders, to
+        // let ImGui finish its state processing. Only the last pass is
+        // drawn.
+        const hover_pass = self.position_unseen and self.hasPendingButtons(true);
+        const press_index: usize = @intFromBool(hover_pass);
+        const last_index: usize = press_index + 1 + @intFromBool(self.hasPendingButtons(false));
+
+        var pass: usize = 0;
+        while (pass <= last_index) : (pass += 1) {
+            if (pass == press_index) self.deliverPendingButtons(io, true);
+            if (pass == press_index + 1) self.deliverPendingButtons(io, false);
+            self.position_unseen = false;
+
+            cimgui.ImGui_ImplDX11_NewFrame();
+            self.newFrame() catch |err| {
+                log.err("error in inspector new frame err={}", .{err});
+                return;
+            };
+            cimgui.c.ImGui_NewFrame();
+
+            // Build our UI
+            render: {
+                const surface = &self.surface.core_surface;
+                const inspector = surface.inspector orelse break :render;
+                inspector.render(surface);
+            }
+
+            // Render
+            cimgui.c.ImGui_Render();
+        }
+
+        cimgui.ImGui_ImplDX11_RenderDrawData(cimgui.c.ImGui_GetDrawData());
+    }
+
     pub fn updateContentScale(self: *Inspector, x: f64, y: f64) void {
         _ = y;
+        self.lock();
+        defer self.unlock();
         cimgui.c.ImGui_SetCurrentContext(self.ig_ctx);
 
         // Cache our scale because we use it for cursor position calculations.
@@ -1548,6 +1740,8 @@ pub const Inspector = struct {
     }
 
     pub fn updateSize(self: *Inspector, width: u32, height: u32) void {
+        self.lock();
+        defer self.unlock();
         cimgui.c.ImGui_SetCurrentContext(self.ig_ctx);
         const io: *cimgui.c.ImGuiIO = cimgui.c.ImGui_GetIO();
         io.DisplaySize = .{ .x = @floatFromInt(width), .y = @floatFromInt(height) };
@@ -1562,6 +1756,8 @@ pub const Inspector = struct {
         _ = mods;
 
         self.queueRender();
+        self.lock();
+        defer self.unlock();
         cimgui.c.ImGui_SetCurrentContext(self.ig_ctx);
         const io: *cimgui.c.ImGuiIO = cimgui.c.ImGui_GetIO();
 
@@ -1571,8 +1767,43 @@ pub const Inspector = struct {
             .right => cimgui.c.ImGuiMouseButton_Right,
             else => return, // unsupported
         };
+        const pressed = action == .press;
+        if (self.backend == .d3d11) {
+            // Held until the next frame; see `pending_buttons`.
+            if (self.pending_buttons_len < self.pending_buttons.len) {
+                self.pending_buttons[self.pending_buttons_len] = .{
+                    .index = imgui_button,
+                    .down = pressed,
+                };
+                self.pending_buttons_len += 1;
+            }
+            return;
+        }
 
-        cimgui.c.ImGuiIO_AddMouseButtonEvent(io, imgui_button, action == .press);
+        cimgui.c.ImGuiIO_AddMouseButtonEvent(io, imgui_button, pressed);
+    }
+
+    /// Whether a mouse button event for `down` is waiting.
+    fn hasPendingButtons(self: *const Inspector, down: bool) bool {
+        for (self.pending_buttons[0..self.pending_buttons_len]) |ev| {
+            if (ev.down == down) return true;
+        }
+        return false;
+    }
+
+    /// Give the held mouse button events for `down` to imgui, in order,
+    /// and drop them. The others stay for a later pass.
+    fn deliverPendingButtons(self: *Inspector, io: *cimgui.c.ImGuiIO, down: bool) void {
+        var kept: usize = 0;
+        for (self.pending_buttons[0..self.pending_buttons_len]) |ev| {
+            if (ev.down == down) {
+                cimgui.c.ImGuiIO_AddMouseButtonEvent(io, ev.index, down);
+            } else {
+                self.pending_buttons[kept] = ev;
+                kept += 1;
+            }
+        }
+        self.pending_buttons_len = kept;
     }
 
     pub fn scrollCallback(
@@ -1582,6 +1813,8 @@ pub const Inspector = struct {
         mods: input.ScrollMods,
     ) void {
         self.queueRender();
+        self.lock();
+        defer self.unlock();
         cimgui.c.ImGui_SetCurrentContext(self.ig_ctx);
         const io: *cimgui.c.ImGuiIO = cimgui.c.ImGui_GetIO();
 
@@ -1598,8 +1831,13 @@ pub const Inspector = struct {
 
     pub fn cursorPosCallback(self: *Inspector, x: f64, y: f64) void {
         self.queueRender();
+        self.lock();
+        defer self.unlock();
         cimgui.c.ImGui_SetCurrentContext(self.ig_ctx);
         const io: *cimgui.c.ImGuiIO = cimgui.c.ImGui_GetIO();
+        // A press that arrives before any frame has seen this position is
+        // replayed after a frame that has; see `renderD3D11`.
+        if (self.backend == .d3d11) self.position_unseen = true;
         cimgui.c.ImGuiIO_AddMousePosEvent(
             io,
             @floatCast(x * self.content_scale),
@@ -1609,6 +1847,8 @@ pub const Inspector = struct {
 
     pub fn focusCallback(self: *Inspector, focused: bool) void {
         self.queueRender();
+        self.lock();
+        defer self.unlock();
         cimgui.c.ImGui_SetCurrentContext(self.ig_ctx);
         const io: *cimgui.c.ImGuiIO = cimgui.c.ImGui_GetIO();
         cimgui.c.ImGuiIO_AddFocusEvent(io, focused);
@@ -1616,6 +1856,8 @@ pub const Inspector = struct {
 
     pub fn textCallback(self: *Inspector, text: [:0]const u8) void {
         self.queueRender();
+        self.lock();
+        defer self.unlock();
         cimgui.c.ImGui_SetCurrentContext(self.ig_ctx);
         const io: *cimgui.c.ImGuiIO = cimgui.c.ImGui_GetIO();
         cimgui.c.ImGuiIO_AddInputCharactersUTF8(io, text.ptr);
@@ -1628,6 +1870,8 @@ pub const Inspector = struct {
         mods: input.Mods,
     ) !void {
         self.queueRender();
+        self.lock();
+        defer self.unlock();
         cimgui.c.ImGui_SetCurrentContext(self.ig_ctx);
         const io: *cimgui.c.ImGuiIO = cimgui.c.ImGui_GetIO();
 
@@ -2793,4 +3037,28 @@ pub const CAPI = struct {
             }
         }
     };
+
+    // The Windows inspector C API. Like `Darwin` above this is only
+    // analyzed on its platform, through the reference below.
+    const WindowsInspector = struct {
+        /// Initialize the inspector for the D3D11 backend. Unlike Metal
+        /// the host does not render the inspector: the surface's renderer
+        /// draws it on top of every frame. The host only sends it input,
+        /// focus, size and content scale.
+        export fn ghostty_inspector_d3d11_init(ptr: *Inspector) bool {
+            return ptr.initD3D11();
+        }
+
+        /// Stop drawing the inspector. The inspector itself stays alive
+        /// until `ghostty_inspector_free`.
+        export fn ghostty_inspector_d3d11_shutdown(ptr: *Inspector) void {
+            ptr.shutdownD3D11();
+        }
+    };
+
+    comptime {
+        if (builtin.target.os.tag == .windows) {
+            _ = WindowsInspector;
+        }
+    }
 };

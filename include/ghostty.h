@@ -1319,6 +1319,15 @@ GHOSTTY_API void ghostty_inspector_metal_render(ghostty_inspector_t, void*, void
 GHOSTTY_API bool ghostty_inspector_metal_shutdown(ghostty_inspector_t);
 #endif
 
+#ifdef _WIN32
+// The D3D11 inspector uses the surface renderer's own device and is drawn
+// by the core on top of every frame, so there is nothing for the host to
+// render. The host sends input, focus, size and content scale with the
+// functions above.
+GHOSTTY_API bool ghostty_inspector_d3d11_init(ghostty_inspector_t);
+GHOSTTY_API void ghostty_inspector_d3d11_shutdown(ghostty_inspector_t);
+#endif
+
 // APIs I'd like to get rid of eventually but are still needed for now.
 // Don't use these unless you know what you're doing.
 GHOSTTY_API void ghostty_set_window_background_blur(ghostty_app_t, void*);

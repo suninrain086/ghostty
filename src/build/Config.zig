@@ -239,8 +239,20 @@ pub fn init(b: *std.Build, versions: Versions) !Config {
     config.renderer = b.option(
         RendererBackend,
         "renderer",
-        "The app runtime to use. Not all values supported on all platforms.",
+        "The renderer to use. Not all values supported on all platforms.",
     ) orelse RendererBackend.default(target.result, wasm_target);
+
+    // The OpenGL renderer used WGL on Windows. That is gone: Windows
+    // renders with D3D11. Fail early with a clear message rather than
+    // partway through the build.
+    if (target.result.os.tag == .windows and config.renderer == .opengl) {
+        std.log.err(
+            "the OpenGL renderer is not supported on Windows; " ++
+                "the renderer there is D3D11 (drop -Drenderer=opengl)",
+            .{},
+        );
+        return error.UnsupportedRenderer;
+    }
 
     //---------------------------------------------------------------
     // Feature Flags

@@ -185,6 +185,15 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// when a program places an image.
         images_rebuilt: bool = false,
 
+        /// Set to true while the terminal inspector is active and the
+        /// graphics API is the one that draws it. The inspector is UI over
+        /// an otherwise idle terminal, so every wake (its own input, or
+        /// the terminal changing underneath it) has to produce a frame;
+        /// see `needs_redraw`. The core inspector wakes the render thread
+        /// every time it draws, so frames keep coming at the display's
+        /// refresh rate while the inspector is open.
+        inspector_redraw: bool = false,
+
         /// The current GPU uniform values.
         uniforms: shaderpkg.Uniforms,
 
@@ -1544,6 +1553,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     };
                 };
 
+                self.inspector_redraw = state.inspector != null and
+                    comptime @hasDecl(GraphicsAPI, "drawsInspector");
+
                 const overlay_features: []const Overlay.Feature = overlay: {
                     const insp = state.inspector orelse break :overlay &.{};
                     const renderer_info = insp.rendererInfo();
@@ -1794,6 +1806,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             const needs_redraw =
                 size_changed or
                 swap_chain_rebuilt or
+                self.inspector_redraw or
                 self.cells_rebuilt or
                 self.images_rebuilt or
                 self.animationWake() != null or

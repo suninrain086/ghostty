@@ -69,6 +69,188 @@ internal static unsafe partial class Native
         Five = 5,
     }
 
+    /// ghostty_input_key_e (src/input/key.zig Key). Generated from
+    /// include/ghostty.h: the value of each member is its position here.
+    public enum GhosttyKey : int
+    {
+        Unidentified,
+        Backquote,
+        Backslash,
+        BracketLeft,
+        BracketRight,
+        Comma,
+        Digit0,
+        Digit1,
+        Digit2,
+        Digit3,
+        Digit4,
+        Digit5,
+        Digit6,
+        Digit7,
+        Digit8,
+        Digit9,
+        Equal,
+        IntlBackslash,
+        IntlRo,
+        IntlYen,
+        A,
+        B,
+        C,
+        D,
+        E,
+        F,
+        G,
+        H,
+        I,
+        J,
+        K,
+        L,
+        M,
+        N,
+        O,
+        P,
+        Q,
+        R,
+        S,
+        T,
+        U,
+        V,
+        W,
+        X,
+        Y,
+        Z,
+        Minus,
+        Period,
+        Quote,
+        Semicolon,
+        Slash,
+        AltLeft,
+        AltRight,
+        Backspace,
+        CapsLock,
+        ContextMenu,
+        ControlLeft,
+        ControlRight,
+        Enter,
+        MetaLeft,
+        MetaRight,
+        ShiftLeft,
+        ShiftRight,
+        Space,
+        Tab,
+        Convert,
+        KanaMode,
+        NonConvert,
+        Delete,
+        End,
+        Help,
+        Home,
+        Insert,
+        PageDown,
+        PageUp,
+        ArrowDown,
+        ArrowLeft,
+        ArrowRight,
+        ArrowUp,
+        NumLock,
+        Numpad0,
+        Numpad1,
+        Numpad2,
+        Numpad3,
+        Numpad4,
+        Numpad5,
+        Numpad6,
+        Numpad7,
+        Numpad8,
+        Numpad9,
+        NumpadAdd,
+        NumpadBackspace,
+        NumpadClear,
+        NumpadClearEntry,
+        NumpadComma,
+        NumpadDecimal,
+        NumpadDivide,
+        NumpadEnter,
+        NumpadEqual,
+        NumpadMemoryAdd,
+        NumpadMemoryClear,
+        NumpadMemoryRecall,
+        NumpadMemoryStore,
+        NumpadMemorySubtract,
+        NumpadMultiply,
+        NumpadParenLeft,
+        NumpadParenRight,
+        NumpadSubtract,
+        NumpadSeparator,
+        NumpadUp,
+        NumpadDown,
+        NumpadRight,
+        NumpadLeft,
+        NumpadBegin,
+        NumpadHome,
+        NumpadEnd,
+        NumpadInsert,
+        NumpadDelete,
+        NumpadPageUp,
+        NumpadPageDown,
+        Escape,
+        F1,
+        F2,
+        F3,
+        F4,
+        F5,
+        F6,
+        F7,
+        F8,
+        F9,
+        F10,
+        F11,
+        F12,
+        F13,
+        F14,
+        F15,
+        F16,
+        F17,
+        F18,
+        F19,
+        F20,
+        F21,
+        F22,
+        F23,
+        F24,
+        F25,
+        Fn,
+        FnLock,
+        PrintScreen,
+        ScrollLock,
+        Pause,
+        BrowserBack,
+        BrowserFavorites,
+        BrowserForward,
+        BrowserHome,
+        BrowserRefresh,
+        BrowserSearch,
+        BrowserStop,
+        Eject,
+        LaunchApp1,
+        LaunchApp2,
+        LaunchMail,
+        MediaPlayPause,
+        MediaSelect,
+        MediaStop,
+        MediaTrackNext,
+        MediaTrackPrevious,
+        Power,
+        Sleep,
+        AudioVolumeDown,
+        AudioVolumeMute,
+        AudioVolumeUp,
+        WakeUp,
+        Copy,
+        Cut,
+        Paste,
+    }
+
     /// ghostty_action_tag_e. Keep in the same order as the header.
     public enum ActionTag : int
     {
@@ -727,6 +909,57 @@ internal static unsafe partial class Native
 
     [LibraryImport(Lib)]
     public static partial void ghostty_surface_deny_clipboard_request(nint surface, nint state);
+
+    /// Schedule a render. Unlike ghostty_surface_take_frame this only
+    /// asks the render thread for a new frame and returns.
+    [LibraryImport(Lib)]
+    public static partial void ghostty_surface_refresh(nint surface);
+
+    //---------------------------------------------------------------
+    // Inspector
+    //
+    // With the D3D11 renderer the core draws the inspector on top of every
+    // frame, using the surface's own device. The host opens and closes it
+    // and sends it input, focus, size and content scale.
+
+    /// The surface's inspector, created on first use. 0 on failure.
+    [LibraryImport(Lib)]
+    public static partial nint ghostty_surface_inspector(nint surface);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_inspector_free(nint surface);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_inspector_set_focus(nint inspector, [MarshalAs(UnmanagedType.U1)] bool focused);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_inspector_set_content_scale(nint inspector, double x, double y);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_inspector_set_size(nint inspector, uint width, uint height);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_inspector_mouse_button(nint inspector, int state, MouseButton button, Mods mods);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_inspector_mouse_pos(nint inspector, double x, double y);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_inspector_mouse_scroll(nint inspector, double x, double y, int scrollMods);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_inspector_key(nint inspector, int action, GhosttyKey key, Mods mods);
+
+    /// NUL-terminated UTF-8.
+    [LibraryImport(Lib)]
+    public static partial void ghostty_inspector_text(nint inspector, byte* text);
+
+    [LibraryImport(Lib)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool ghostty_inspector_d3d11_init(nint inspector);
+
+    [LibraryImport(Lib)]
+    public static partial void ghostty_inspector_d3d11_shutdown(nint inspector);
 
     /// The title of a set_title, set_tab_title or set_window_title action.
     public static string? TitleOf(ActionValue action) => Utf8(action.Payload<ActionSetTitle>().Title);

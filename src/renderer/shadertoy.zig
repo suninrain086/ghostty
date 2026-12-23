@@ -42,7 +42,7 @@ pub const Uniforms = extern struct {
 };
 
 /// The target to load shaders for.
-pub const Target = enum { glsl, msl };
+pub const Target = enum { glsl, msl, hlsl };
 
 /// Load a set of shaders from files and convert them to the target
 /// format. The shader order is preserved.
@@ -137,6 +137,7 @@ pub fn loadFromFile(
         // is the final result that will be returned to the caller.
         .glsl => try glslFromSpv(alloc_gpa, spirv),
         .msl => try mslFromSpv(alloc_gpa, spirv),
+        .hlsl => try hlslFromSpv(alloc_gpa, spirv),
     };
 }
 
@@ -151,6 +152,22 @@ pub fn glslFromShader(writer: *std.Io.Writer, src: []const u8) !void {
     try writer.writeAll(prefix);
     try writer.writeAll("\n\n");
     try writer.writeAll(src);
+}
+
+/// Convert SPIR-V binary to HLSL (shader model 5.0).
+pub fn hlslFromSpv(alloc: Allocator, spv: []const u8) ![:0]const u8 {
+    const c = spvcross.c;
+    return try spvCross(alloc, c.SPVC_BACKEND_HLSL, spv, (struct {
+        fn setOptions(options: c.spvc_compiler_options) error{SpvcFailed}!void {
+            if (c.spvc_compiler_options_set_uint(
+                options,
+                c.SPVC_COMPILER_OPTION_HLSL_SHADER_MODEL,
+                50,
+            ) != c.SPVC_SUCCESS) {
+                return error.SpvcFailed;
+            }
+        }
+    }).setOptions);
 }
 
 /// Convert a GLSL shader into SPIR-V assembly.
@@ -487,6 +504,33 @@ test "shadertoy to glsl" {
     defer alloc.free(glsl);
 
     // log.warn("glsl={s}", .{glsl});
+}
+
+test "shadertoy to hlsl" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    const src = try testGlslZ(alloc, test_crt);
+    defer alloc.free(src);
+
+    var buf: std.Io.Writer.Allocating = .init(alloc);
+    defer buf.deinit();
+    try spirvFromGlsl(&buf.writer, null, src);
+
+    // TODO: Replace this with an aligned version of Writer.Allocating
+    var spvlist: std.array_list.Aligned(u8, .of(u32)) = .empty;
+    defer spvlist.deinit(alloc);
+    try spvlist.appendSlice(alloc, buf.written());
+
+    const hlsl = try hlslFromSpv(alloc, spvlist.items);
+    defer alloc.free(hlsl);
+
+    // The D3D11 backend binds the uniforms at b1, the first texture at
+    // t0 and its sampler at s0, and relies on the output declaring them
+    // there (see src/renderer/d3d11/RenderPass.zig).
+    try testing.expect(std.mem.indexOf(u8, hlsl, "register(b1)") != null);
+    try testing.expect(std.mem.indexOf(u8, hlsl, "register(t0)") != null);
+    try testing.expect(std.mem.indexOf(u8, hlsl, "register(s0)") != null);
 }
 
 const test_crt = @embedFile("shaders/test_shadertoy_crt.glsl");

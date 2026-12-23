@@ -38,6 +38,8 @@ macOS 版的结构值得照搬：核心逻辑全在 libghostty，Swift 宿主（
 
 不直接一步做 D3D11 的原因：D3D11 后端约 3–4 周工作量，会把"能日常用"推迟太久；interop 路径一周内可以拿到 GPU 直出。
 
+M5 已完成：interop 路径和 WGL 已删除，Windows 现在只有 D3D11 后端（见第 5 节 M5）。
+
 C API 需要相应演进：`ghostty_surface_take_frame` 之外，新增让宿主把 `IDXGISwapChain`（或共享纹理句柄）交给 libghostty 的接口，由渲染线程直接 Present，避免每帧回到 UI 线程。
 
 ### 2.3 输入
@@ -205,6 +207,31 @@ Quick Terminal + 全局快捷键、命令面板、搜索、链接悬停、进度
 
 D3D11 `GraphicsAPI` 实现、HLSL shader、自定义 shader 的 HLSL 输出、移除 WGL。按 interop 路径的截图做像素对比回归。
 
+**M5 状态：已完成。**
+
+- **后端**：`src/renderer/D3D11.zig` + `src/renderer/d3d11/`（Device、Pipeline、RenderPass、buffer、Texture、Sampler、Target、Frame、shaders），通过 COM vtable 槽位调用；内置 shader 是 `src/renderer/shaders/hlsl/`，运行时用 `D3DCompile` 编译。每个 surface 有自己的 `ID3D11Device` 和立即上下文（立即上下文不能跨线程共用）。
+- **呈现**：DXGI composition 交换链，由渲染线程直接 Present，宿主用 `ISwapChainPanelNative` 挂到 `SwapChainPanel`；`GHOSTTY_WIN_CPU_PRESENT=1` 或交换链创建失败时走 CPU 回读。
+- **自定义 shader**：`shadertoy.zig` 加 HLSL 输出目标（SPIR-V → spirv-cross，shader model 5.0）；`pkg/spirv-cross` 打开 `SPIRV_CROSS_C_API_HLSL` 并编译 `spirv_hlsl.cpp`。
+- **像素对比**（150% 缩放，固定配置和内容脚本，对比 WGL interop 的截图，终端区域 1,185,448 像素；脚本在 `%TEMP%\gsz`，未入库）：
+  - 属性、16 色、256 色、真彩色、彩色下划线：1 个像素差 1 个色阶。
+  - CJK、制表符、粗体/斜体、URL：0 差异。
+  - 背景图片：0 差异。
+  - CPU 呈现路径：1 个像素差 1 个色阶。
+  - 分屏（两个 surface 同时渲染）：2 个像素差 1 个色阶。
+  - 半透明背景：不透明色块的取样点一致；其余差异与 interop 自身两次运行之间的差异同量级（背后透出的桌面每次不同）。
+  - 自定义 shader：画面结构一致；D3D11 下 `fragCoord` 是 +Y 向下（与 macOS 一致），OpenGL 是 +Y 向上，带扫描线的图案因此整体差一行。
+  - kitty 图片协议：两个后端都没画出来，APC 在这条路径上被丢弃，原因未查明，未覆盖。
+- **Inspector**（M4 推迟项）：新增 `ghostty_inspector_d3d11_init` / `ghostty_inspector_d3d11_shutdown` 导出；imgui 用 `imgui_impl_dx11`（`pkg/dcimgui` 加 `backend-dx11`），核心在渲染线程把 Inspector 画在每帧之上，宿主只管开关、尺寸、焦点、缩放和输入转发。本机实测：开关、点击切换标签页、关闭后回到终端。打开期间渲染器按显示器刷新率持续重绘（核心 Inspector 每帧唤醒渲染线程），这是核心的既有行为。D3D11 下鼠标按下和抬起若落在两帧之间 imgui 会看不到，所以按键事件先暂存，在下一帧按"悬停 → 按下 → 抬起"几个 pass 回放。
+- **线程安全**：Inspector 打开时宿主线程调用输入回调，渲染线程同时在画 UI，imgui 上下文由一把锁保护。imgui 的设备对象（着色器、字体纹理、状态对象）只在持有渲染上下文锁时创建和销毁；渲染线程从 `drawFrameStart` 到 `drawFrameEnd` 持有这把锁，所以宿主线程的创建/销毁会等一帧画完。
+- **移除 WGL**：删除 `src/renderer/opengl/wgl.zig`、`dxinterop.zig`，`OpenGL.zig` 和 `opengl/Device.zig` 去掉 Windows 分支；`-Drenderer=opengl` 在 Windows 上直接报错。Linux/GTK 的 OpenGL 路径未动。
+- **调试中修掉的问题**（同一类：D3D11 创建失败时返回 `S_FALSE` 而不是错误码，原来的成功判定 `hr >= 0` 把它当成功）：
+  - `CreateInputLayout` 和存储缓冲的 `CreateShaderResourceView` 多传了一个参数，返回空对象：输入布局为空时顶点属性全为 0，文字画不出来。
+  - 顶点缓冲多列表写入时逐个 `Map`，每次都丢弃原内容，只剩最后一个列表。
+  - 现在所有创建调用都要求 `S_OK` 且输出非空。
+- **环境变量**：`GHOSTTY_WIN_D3D_DEBUG=1` 打开 D3D11 调试层并把校验信息打到日志（需要系统安装"图形工具"可选功能；本机没有，已验证未安装时会告警并继续）。
+- **待用户验证**：Linux 和 macOS 上构建并跑测试（本机交叉编译 Linux 时依赖包下载返回 400，没能构建）。
+- **最终构建复测**（250% 缩放，终端区域 3,372,032 像素，对比同一套 WGL 参考构建）：属性/颜色、CJK/文字、背景图片、CPU 呈现路径均 0 差异；半透明背景 2 个像素差 1 个色阶；分屏 44,746 个像素差不超过 3 个色阶（右侧分屏需要等它出完首帧再截图）；Inspector 开关、点击切换标签页、关闭后回到终端均正常，日志无错误。
+
 ### M6 shell 集成与打磨（约 1.5 周）
 
 PowerShell integration、cmd 下的 clink 兼容检查、WSL 启动配置示例、性能剖析（输入延迟、大量输出吞吐）、`install.ps1`/卸载脚本。
@@ -215,7 +242,7 @@ PowerShell integration、cmd 下的 clink 兼容检查、WSL 启动配置示例�
 
 - **Zig**：每项核心改动配单测，用 `zig build test -Dtest-filter=...` 定向运行。
 - **C#**：SplitTree、配置值映射、快捷键解析等纯逻辑放 `Ghostty.Tests`（xUnit）。
-- **渲染回归**：固定配置与输入序列，截图对比 interop 与 D3D11 两条路径。
+- **渲染回归**：固定配置与输入序列，截图做像素对比。M5 期间对比的是 interop 与 D3D11 两条路径；interop 已删除，之后的回归以 D3D11 的截图为准。
 - **手工验收清单**：每个里程碑一份，覆盖中文/日文 IME、多显示器不同 DPI、暗色模式切换、vim/htop/tmux、ssh、WSL。
 - **跨平台**：核心改动在 Linux 和 macOS 上构建并运行测试。
 

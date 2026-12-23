@@ -48,63 +48,13 @@ blending: configpkg.Config.AlphaBlending,
 /// The shared render device.
 device: *const Device,
 
-egl_context: if (Device.is_windows) void else *gl.egl.Context,
-
-/// The WGL context (Windows only).
-wgl_context: if (Device.is_windows) Device.wgl_impl.Context else void,
-
-/// Windows GPU presentation: a DXGI swap chain the render thread presents
-/// into directly (see opengl/dxinterop.zig). Null when interop is not
-/// available, in which case frames go through the CPU export path.
-dx: if (Device.is_windows) ?DxInterop else void = if (Device.is_windows) null else {},
-
-pub const DxInterop = @import("opengl/dxinterop.zig");
+egl_context: *gl.egl.Context,
 
 pub fn init(
     alloc: Allocator,
     device: *const Device,
     opts: rendererpkg.Options,
 ) !OpenGL {
-    if (comptime Device.is_windows) {
-        const ctx = try device.wgl.createContext(MIN_VERSION_MAJOR, MIN_VERSION_MINOR);
-        errdefer device.wgl.destroyContext(ctx);
-        // Make sure it can be made current at all, then give it back so the
-        // main thread does not hold the context.
-        try device.wgl.makeCurrent(ctx);
-        defer device.wgl.releaseCurrent();
-
-        // Set up GPU presentation now, on the creating thread, so the
-        // apprt can attach the swap chain before the first frame. GL
-        // function pointers are thread-local; load them for this call.
-        const dx: ?DxInterop = dx: {
-            if (global.environ().containsUnempty(alloc, "GHOSTTY_WIN_CPU_PRESENT") catch false) break :dx null;
-            prepareContext(&Device.wgl_impl.getProcAddress) catch |err| {
-                log.warn("GPU presentation unavailable, GL load failed err={}", .{err});
-                break :dx null;
-            };
-            defer gl.glad.unload();
-            break :dx DxInterop.init(
-                opts.size.screen.width,
-                opts.size.screen.height,
-                Device.wgl_impl.getProcAddress,
-                global.environ().containsUnempty(alloc, "GHOSTTY_WIN_FPS") catch false,
-            ) catch |err| {
-                log.warn("GPU presentation unavailable, using CPU frames err={}", .{err});
-                break :dx null;
-            };
-        };
-        if (dx != null) log.info("GPU presentation enabled (WGL_NV_DX_interop2)", .{});
-
-        return .{
-            .alloc = alloc,
-            .blending = opts.config.blending,
-            .device = device,
-            .egl_context = {},
-            .wgl_context = ctx,
-            .dx = dx,
-        };
-    }
-
     const display = device.display;
 
     // Bind to OpenGL API explicitly before we create the context,
@@ -137,17 +87,10 @@ pub fn init(
         .blending = opts.config.blending,
         .device = device,
         .egl_context = context,
-        .wgl_context = {},
     };
 }
 
 pub fn deinit(self: *OpenGL) void {
-    if (comptime Device.is_windows) {
-        self.device.wgl.releaseCurrent();
-        self.device.wgl.destroyContext(self.wgl_context);
-        self.* = undefined;
-        return;
-    }
     self.device.display.releaseCurrent();
     self.egl_context.destroy(self.device.display) catch {};
     self.* = undefined;
@@ -258,11 +201,6 @@ fn prepareContext(getProcAddress: anytype) !void {
 /// function pointers so all subsequent GL work on this thread is valid.
 pub fn threadEnter(self: *OpenGL, surface: *apprt.Surface) !void {
     _ = surface;
-    if (comptime Device.is_windows) {
-        try self.device.wgl.makeCurrent(self.wgl_context);
-        try prepareContext(&Device.wgl_impl.getProcAddress);
-        return;
-    }
     try self.device.display.makeCurrent(null, null, self.egl_context);
     // Load our function pointers for this thread's threadlocal.
     try prepareContext(&gl.egl.getProcAddress);
@@ -272,15 +210,6 @@ pub fn threadEnter(self: *OpenGL, surface: *apprt.Surface) !void {
 /// thread; unbinds the context from this thread so it can be destroyed on
 /// the main thread.
 pub fn threadExit(self: *OpenGL) void {
-    if (comptime Device.is_windows) {
-        // The interop objects are GL objects; free them while our
-        // context is still current on this thread.
-        if (self.dx) |*dx| dx.deinit();
-        self.dx = null;
-        self.device.wgl.releaseCurrent();
-        gl.glad.unload();
-        return;
-    }
     self.device.display.releaseCurrent();
     gl.glad.unload();
 }
@@ -346,38 +275,14 @@ pub fn initTarget(self: *const OpenGL, width: usize, height: usize) !Target {
 /// of the frame and is responsible for freeing it.
 ///
 /// This runs on the render thread.
-/// Present the target straight to the screen when the platform supports
-/// it (Windows DXGI interop). Returns false when the caller must fall back
-/// to exporting the frame. Runs on the render thread.
-pub fn presentDirect(self: *OpenGL, target: Target) bool {
-    if (comptime !Device.is_windows) return false;
-    const dx = &(self.dx orelse return false);
-    dx.present(target.framebuffer.id, @intCast(target.width), @intCast(target.height)) catch |err| {
-        // Do not retry every frame: drop to the CPU path for good.
-        log.warn("GPU present failed, falling back to CPU frames err={}", .{err});
-        dx.deinit();
-        self.dx = null;
-        return false;
-    };
-    return true;
-}
-
-/// The swap chain the apprt should attach to its UI, if GPU presentation
-/// is active. Borrowed; valid until the renderer thread exits.
-pub fn swapChain(self: *const OpenGL) ?*anyopaque {
-    if (comptime !Device.is_windows) return null;
-    const dx = self.dx orelse return null;
-    return dx.swapChain();
-}
-
 pub fn present(
     self: *OpenGL,
     target: Target,
     presentation_health: rendererpkg.Health,
 ) !ExportedFrame {
     // We only export DMABUFs when the apprt can present them.
-    // Otherwise, use CPU buffers. Windows has no DMABUF at all.
-    if (comptime !Device.is_windows) if (presentation_health == .healthy) {
+    // Otherwise, use CPU buffers.
+    if (presentation_health == .healthy) {
         if (target.exportDmabuf(self.device.display, self.egl_context)) |dmabuf| {
             return .{ .dmabuf = dmabuf };
         } else |err| {
@@ -386,7 +291,7 @@ pub fn present(
                 .{err},
             );
         }
-    };
+    }
 
     return .{ .memory = .{
         .width = @intCast(target.width),

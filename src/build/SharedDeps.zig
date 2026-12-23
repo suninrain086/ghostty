@@ -621,6 +621,9 @@ pub fn add(
         // OpenGL3 backend should only be built on non-Apple targets.
         // Apple platforms use Metal (and macOS may also use the OSX backend).
         .@"backend-opengl3" = !target.result.os.tag.isDarwin(),
+        // The Windows renderer is D3D11, so the inspector's imgui backend
+        // is too.
+        .@"backend-dx11" = target.result.os.tag == .windows,
     })) |dep| {
         step.root_module.addImport("dcimgui", dep.module("dcimgui"));
         step.root_module.linkLibrary(dep.artifact("dcimgui"));
@@ -670,19 +673,13 @@ pub fn add(
     }
 
     // The Windows libghostty is a DLL (a .lib step) that renders with
-    // OpenGL through WGL, so it needs glad and the system GL libraries
-    // that an exe would otherwise get below.
-    if (step.kind == .lib and target.result.os.tag == .windows and
-        self.config.renderer == .opengl)
-    {
-        step.root_module.addIncludePath(b.path("vendor/glad/include/"));
-        step.root_module.addCSourceFile(.{
-            .file = b.path("vendor/glad/src/gl.c"),
-            .flags = &.{},
-        });
-        step.root_module.linkSystemLibrary("opengl32", .{});
-        step.root_module.linkSystemLibrary("gdi32", .{});
-        step.root_module.linkSystemLibrary("user32", .{});
+    // D3D11, so it needs the system graphics libraries that an exe would
+    // otherwise get below. The imgui D3D11 backend (the inspector) uses
+    // D3DCompile from here too.
+    if (step.kind == .lib and target.result.os.tag == .windows) {
+        step.root_module.linkSystemLibrary("d3d11", .{});
+        step.root_module.linkSystemLibrary("dxgi", .{});
+        step.root_module.linkSystemLibrary("d3dcompiler_47", .{});
     }
 
     // If we're building an exe then we have additional dependencies.

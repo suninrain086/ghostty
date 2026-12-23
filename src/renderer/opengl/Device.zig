@@ -12,11 +12,6 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const gl = @import("opengl");
 const egl = gl.egl;
-const builtin = @import("builtin");
-pub const wgl_impl = @import("wgl.zig");
-
-/// Windows uses WGL (see wgl.zig); everything else uses EGL.
-pub const is_windows = builtin.os.tag == .windows;
 
 const log = std.log.scoped(.opengl);
 
@@ -25,7 +20,6 @@ pub const Options = struct {
     /// Render with the provided EGL display.
     /// Caller is responsible for managing the lifetime of the display.
     /// The default EGL display will be used when null.
-    /// Ignored on Windows.
     display: ?*egl.Display = null,
 };
 
@@ -34,27 +28,15 @@ pub const Options = struct {
 /// The lifecycle of this display is always managed externally, both in the
 /// cases where we were given a display as a config option, or we use the
 /// systemwide default display that is cleaned up by the OS.
-display: if (is_windows) void else *egl.Display,
+display: *egl.Display,
 
 /// The EGL config used to create surface renderer contexts. Chosen
 /// once here so that all contexts share compatible capabilities.
-config: if (is_windows) void else *egl.Config,
-
-/// The WGL device context (Windows only).
-wgl: if (is_windows) wgl_impl.Device else void,
+config: *egl.Config,
 
 pub fn init(alloc: Allocator, options: Options) !*Device {
     const self = try alloc.create(Device);
     errdefer alloc.destroy(self);
-
-    if (comptime is_windows) {
-        self.* = .{
-            .display = {},
-            .config = {},
-            .wgl = try wgl_impl.Device.init(),
-        };
-        return self;
-    }
 
     try egl.load();
 
@@ -87,7 +69,6 @@ pub fn init(alloc: Allocator, options: Options) !*Device {
     self.* = .{
         .display = display,
         .config = config,
-        .wgl = {},
     };
     return self;
 }
@@ -119,7 +100,6 @@ fn logUnsupportedPlatform() void {
 }
 
 pub fn deinit(self: *Device, alloc: std.mem.Allocator) void {
-    if (comptime is_windows) self.wgl.deinit();
     // Do not destroy the EGL display as it is externally managed.
     alloc.destroy(self);
 }

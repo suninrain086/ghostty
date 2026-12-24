@@ -238,16 +238,18 @@ PowerShell integration、cmd 下的 clink 兼容检查、WSL 启动配置示例�
 
 **M6 状态：进行中。**
 
-- **PowerShell shell integration**（已实现，未提交，已在应用内实测）：
+- **PowerShell shell integration**（已实现并提交。5.1 在应用内实测通过，当时用的是 Enter 绑定版脚本；改为 `PSConsoleHostReadLine` 后两种 PowerShell 都只做了 ConPTY 验证，应用内实测待补）：
   - `src/shell-integration/powershell/ghostty.ps1` 通过 `pwsh|powershell -NoExit -EncodedCommand <base64>` 内联注入。选内联而不是文件，是因为 Windows 上可执行文件旁边没有 resources 目录，而且用户的执行策略会拦截 `.ps1` 文件。
-  - 脚本包装用户的 `prompt`（发 OSC 133 `A/B/D` 和 OSC 7 工作目录）和 PSReadLine 的 Enter 绑定（发 `C`，命令开始）；用户原有的 `prompt` 和 Enter 绑定照常生效，命令输出和 `$Error` 不受影响。PSReadLine 的历史回调和 `$PS0` 都不适合做"命令开始"的钩子（前者连续重复命令时不触发且加载历史时对每条历史调用，后者在本机 Windows PowerShell 5.1 上不触发）。
+  - 脚本包装用户的 `prompt`（发 OSC 133 `A/B/D` 和 OSC 7 工作目录）和 `PSConsoleHostReadLine`（PSReadLine 读取每行命令的函数，返回时发 `C`）；用户原有的 `prompt` 和 Enter 绑定照常生效，命令输出和 `$Error` 不受影响。曾试过替换 Enter 绑定来发 `C`：PSReadLine 2.4.5（PowerShell 7）的 `Get-PSReadLineKeyHandler` 不再返回自定义处理函数的脚本块，无法调用用户原来的 Enter 绑定，所以改为包装 `PSConsoleHostReadLine`，两个 PSReadLine 版本都适用。PSReadLine 的历史回调、`CommandValidationHandler`（只在 `ValidateAndAcceptLine` 里调用）和 `$PS0`（5.1 上不触发）也都试过，不适合。
   - 核心：`shell_integration.zig` 新增 `powershell`，`setup` 的 resources 目录改为可选；`-Drenderer` 无关，`shell-integration = powershell` 可强制指定。带 `-Command`/`-File` 等参数的命令不注入。
   - OSC 7：去掉核心里 Windows 的"未实现"限制，URI 路径 `/C:/Users/me` 转成原生路径 `C:\Users\me`（`CreateProcessW` 不接受前者）。宿主不用改。
   - 验证：
     - 单测：shell integration 115 项、OSC 7 相关 80 项、powershell 80 项、detectShell 77 项通过（跳过的都是非 Windows 平台的用例）。
     - ConPTY 探针在真实控制台里跑核心实际拼出的命令行，逐字节核对：4 条命令 4 个 `C`、3 个 `D`，失败命令报 `D;3`，`cd` 后上报新目录，空行和多行输入不多发 `C`。
     - 应用内（Windows PowerShell 5.1 + PSReadLine 2.0.0）：`cd C:\Windows` 后核心记录 `terminal pwd: C:\Windows`，标题随之更新；每条命令都有 `command took …` 和 `command_finished`；新建标签页和向右分屏都在 `C:\Windows` 启动。日志无错误和警告。
-  - 未验证：PowerShell 7（本机没有 pwsh）。
+  - PowerShell 7：用 `winget install Microsoft.PowerShell --scope user` 装 7.7.1（MSIX，`pwsh.exe` 是 WindowsApps 下的 0 字节应用执行别名）。发现 `src/os/path.zig` 的 `expand` 用 `openFile` 探测候选文件，对别名返回 `error.Unexpected`，导致核心选不到 `pwsh.exe`；Windows 上改用 `GetFileAttributesW` 探测（跟随重解析点，并排除目录）。
+  - ConPTY 探针验证了 PowerShell 7.7.1（PSReadLine 2.4.5）和 5.1（2.0.0）：带自定义 Enter 绑定的 profile 下两者都是 4 条命令 4 个 `C`、3 个 `D`，失败命令 `D;3`，`cd` 后上报新目录，Ctrl+C 取消输入不误发 `C`，用户的 Enter 绑定照常触发。应用启动日志确认选了 `pwsh.exe` 并注入集成、收到 OSC 7。
+  - 未验证：按 `PSConsoleHostReadLine` 版脚本的应用内实测（5.1 和 7 都没跑：改脚本后机器自动锁屏了）。
   - 测试手段：搜狗输入法会把注入的 ASCII 变成汉字，Unicode SendInput 到不了宿主，所以用剪贴板加 `ctrl+shift+v` 粘贴命令（`%TEMP%\gsz\paste.ps1`）。
 - 其余未开始：cmd 下的 clink 兼容检查、WSL 启动配置示例、性能剖析、`install.ps1`/卸载脚本。
 

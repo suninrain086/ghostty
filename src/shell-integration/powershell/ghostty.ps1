@@ -2,8 +2,8 @@
 #
 # Ghostty starts PowerShell with this script as an inline command
 # (`pwsh|powershell -NoExit -EncodedCommand ...`), after the user's profiles
-# have loaded, so it wraps the prompt and the PSReadLine Enter binding the
-# profile set up. To load it from a profile instead:
+# have loaded, so it wraps the prompt the profile set up and the function
+# PSReadLine reads command lines through. To load it from a profile instead:
 #
 #   . 'C:\path\to\ghostty\shell-integration\powershell\ghostty.ps1'
 #
@@ -84,17 +84,6 @@ function global:ghostty_uri_path {
     return '/' + $path.Substring(0, 2) + '/' + ($segments -join '/')
 }
 
-# Whether Enter on this input would run it: a statement that is still
-# missing something (an open brace, a quote) continues on the next line
-# instead.
-function global:ghostty_input_complete([string]$text) {
-    $tokens = $null
-    $errors = $null
-    [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
-    foreach ($e in $errors) { if ($e.IncompleteInput) { return $false } }
-    return $true
-}
-
 function global:prompt {
     # The first two statements capture the status of the command that just
     # finished; anything else would overwrite $?.
@@ -104,9 +93,10 @@ function global:prompt {
     $bel = $global:ghostty_bel
 
     if ($global:ghostty_running) {
-        # 133;C is only sent when Enter accepted a line, so a command did
-        # run. $LASTEXITCODE only means something when a native command
-        # changed it: a cmdlet that failed leaves the old value in place.
+        # 133;C is only sent when PSReadLine handed over a non-empty line,
+        # so a command did run. $LASTEXITCODE only means something when a
+        # native command changed it: a cmdlet that failed leaves the old
+        # value in place.
         $status = if ($ok) { 0 } elseif ($le -ne $global:ghostty_exit_before -and $le -gt 0 -and $le -le 255) { $le } else { 1 }
         ghostty_write ($esc + ']133;D;' + $status + $bel)
         $global:ghostty_running = $false
@@ -139,29 +129,22 @@ function global:prompt {
     & $global:ghostty_prompt
 }
 
-# 133;C needs PSReadLine; without it there is no hook before a command
-# runs, so command timing and notifications stay off while the prompt marks
-# and the working directory still work.
-$global:ghostty_set_handler = Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue
-if ($global:ghostty_set_handler -and (Get-Module PSReadLine)) {
-    # The Enter binding this replaces. The parameter is -Key in PSReadLine
-    # 2.0 (Windows PowerShell 5.1) and -Chord in later versions; the objects
-    # it returns name the key either way.
-    $global:ghostty_enter = Get-PSReadLineKeyHandler -Bound |
-        Where-Object {
-            ($_.PSObject.Properties['Chord'] -and $_.Chord -eq 'Enter') -or
-            ($_.PSObject.Properties['Key'] -and $_.Key -eq 'Enter')
-        } |
-        Select-Object -First 1
-
-    if ($global:ghostty_enter) {
-        $enter_handler = {
-            param($key, $arg)
-
-            $line = $null
-            $cursor = 0
-            [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
-            if ($line.Trim().Length -gt 0 -and (ghostty_input_complete $line)) {
+# 133;C: the command is about to run.
+#
+# PSReadLine reads each command line through PSConsoleHostReadLine, which
+# the host calls in a loop: it returns once the user has finished the line
+# (complete, possibly over several lines) and PowerShell then runs it.
+# Wrapping it runs our code at exactly that point, for every accepted line,
+# without touching the Enter binding the user's profile may have set.
+# It needs PSReadLine; without it there is no hook before a command runs,
+# so command timing and notifications stay off while the prompt marks and
+# the working directory still work.
+if (Get-Module PSReadLine) {
+    $global:ghostty_readline = $function:PSConsoleHostReadLine
+    if ($global:ghostty_readline) {
+        function global:PSConsoleHostReadLine {
+            $line = & $global:ghostty_readline
+            if ($line -and $line.Trim().Length -gt 0) {
                 ghostty_write_title $line
                 if (ghostty_feature 'cursor') {
                     # Back to the terminal's default shape while the command runs.
@@ -171,20 +154,7 @@ if ($global:ghostty_set_handler -and (Get-Module PSReadLine)) {
                 $global:ghostty_exit_before = $LASTEXITCODE
                 $global:ghostty_running = $true
             }
-
-            # Do what Enter did before.
-            $prev = $global:ghostty_enter
-            if ($prev.ScriptBlock) {
-                & $prev.ScriptBlock $key $arg
-            } else {
-                [Microsoft.PowerShell.PSConsoleReadLine]::$($prev.Function)()
-            }
-        }
-
-        if ($global:ghostty_set_handler.Parameters.ContainsKey('Chord')) {
-            Set-PSReadLineKeyHandler -Chord Enter -ScriptBlock $enter_handler
-        } else {
-            Set-PSReadLineKeyHandler -Key Enter -ScriptBlock $enter_handler
+            $line
         }
     }
 }

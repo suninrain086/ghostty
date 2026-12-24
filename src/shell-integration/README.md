@@ -99,11 +99,12 @@ use ghostty *
 Windows only. Ghostty starts PowerShell with the integration script
 (`powershell/ghostty.ps1`) as an inline command,
 `pwsh|powershell -NoExit -EncodedCommand <base64>`, after the user's
-profiles have loaded, so the script wraps the `prompt` function and the
-PSReadLine Enter binding the profile set up. It is passed inline rather
-than as a file because Windows has no resources directory next to the
-executable and because the user's execution policy would stop a `.ps1`
-file from being loaded.
+profiles have loaded, so the script wraps the `prompt` function the
+profile set up and `PSConsoleHostReadLine`, the function PSReadLine reads
+each command line through. It is passed inline rather than as a file
+because Windows has no resources directory next to the executable and
+because the user's execution policy would stop a `.ps1` file from being
+loaded.
 
 The script is only injected when the shell command has no arguments other
 than `-NoLogo` and `-NoProfile`. Anything else (`-Command`, `-File`, ...)
@@ -111,9 +112,12 @@ runs something other than an interactive shell and is left alone.
 
 The prompt marks (OSC 133) and the working directory (OSC 7) come from the
 wrapped `prompt` function. The `133;C` mark that starts command timing
-needs PSReadLine: without it the prompt marks and the working directory
-still work, but commands are not timed and no command-finished
-notification is sent.
+comes from the `PSConsoleHostReadLine` wrapper and needs PSReadLine:
+without it the prompt marks and the working directory still work, but
+commands are not timed and no command-finished notification is sent.
+Overriding `PSConsoleHostReadLine` leaves the Enter binding alone, so an
+Enter handler set by the user's profile keeps working; it works with
+PSReadLine 2.0 (Windows PowerShell 5.1) and 2.4 (PowerShell 7).
 
 To load it manually from a profile instead:
 

@@ -16,6 +16,7 @@ pub const Shell = enum {
     elvish,
     fish,
     nushell,
+    powershell,
     zsh,
 };
 
@@ -42,7 +43,7 @@ pub const ShellIntegration = struct {
 /// simplify cleanup.
 pub fn setup(
     alloc_arena: Allocator,
-    resource_dir: []const u8,
+    resource_dir: ?[]const u8,
     command: config.Command,
     env: *EnvMap,
     force_shell: ?Shell,
@@ -52,30 +53,46 @@ pub fn setup(
         return null;
 
     const new_command: config.Command = switch (shell) {
-        .bash => try setupBash(
-            alloc_arena,
-            command,
-            resource_dir,
-            env,
-        ),
+        // PowerShell's integration is passed inline, so it does not need
+        // the resources directory.
+        .powershell => try setupPowerShell(alloc_arena, command, env),
 
-        .nushell => try setupNushell(
-            alloc_arena,
-            command,
-            resource_dir,
-            env,
-        ),
+        // The others load their integration from the resources directory.
+        .bash, .elvish, .fish, .nushell, .zsh => dir: {
+            const base = resource_dir orelse {
+                log.warn("no resources dir set, shell integration disabled", .{});
+                return null;
+            };
 
-        .zsh => try setupZsh(
-            alloc_arena,
-            command,
-            resource_dir,
-            env,
-        ),
+            break :dir switch (shell) {
+                .bash => try setupBash(
+                    alloc_arena,
+                    command,
+                    base,
+                    env,
+                ),
 
-        .elvish, .fish => xdg: {
-            if (!try setupXdgDataDirs(alloc_arena, resource_dir, env)) return null;
-            break :xdg try command.clone(alloc_arena);
+                .nushell => try setupNushell(
+                    alloc_arena,
+                    command,
+                    base,
+                    env,
+                ),
+
+                .zsh => try setupZsh(
+                    alloc_arena,
+                    command,
+                    base,
+                    env,
+                ),
+
+                .elvish, .fish => xdg: {
+                    if (!try setupXdgDataDirs(alloc_arena, base, env)) return null;
+                    break :xdg try command.clone(alloc_arena);
+                },
+
+                .powershell => unreachable,
+            };
         },
     } orelse return null;
 
@@ -97,6 +114,9 @@ test "force shell" {
 
     inline for (@typeInfo(Shell).@"enum".field_names) |field| {
         const shell = @field(Shell, field);
+        if (comptime builtin.target.os.tag != .windows) {
+            if (shell == .powershell) continue;
+        }
 
         var res: TmpResourcesDir = try .init(shell);
         defer res.deinit();
@@ -163,6 +183,16 @@ fn detectShell(alloc: Allocator, command: config.Command) !?Shell {
     if (std.mem.eql(u8, "nu", exe)) return .nushell;
     if (std.mem.eql(u8, "zsh", exe)) return .zsh;
 
+    // PowerShell is integrated on Windows only: the injection relies on
+    // the way powershell.exe starts there and has not been tested with
+    // PowerShell on other platforms.
+    if (comptime builtin.target.os.tag == .windows) {
+        if (std.ascii.eqlIgnoreCase("powershell.exe", exe) or
+            std.ascii.eqlIgnoreCase("pwsh.exe", exe) or
+            std.ascii.eqlIgnoreCase("powershell", exe) or
+            std.ascii.eqlIgnoreCase("pwsh", exe)) return .powershell;
+    }
+
     return null;
 }
 
@@ -183,6 +213,24 @@ test detectShell {
 
     try testing.expectEqual(.bash, try detectShell(alloc, .{ .shell = "bash -c 'command'" }));
     try testing.expectEqual(.bash, try detectShell(alloc, .{ .shell = "\"/a b/bash\"" }));
+
+    if (comptime builtin.target.os.tag == .windows) {
+        try testing.expectEqual(.powershell, try detectShell(alloc, .{ .shell = "powershell.exe" }));
+        try testing.expectEqual(.powershell, try detectShell(alloc, .{ .shell = "pwsh.exe" }));
+        try testing.expectEqual(.powershell, try detectShell(alloc, .{ .shell = "PowerShell.EXE" }));
+        try testing.expectEqual(.powershell, try detectShell(alloc, .{ .shell = "pwsh -NoLogo" }));
+        // A path with a space has to be quoted in the shell form.
+        try testing.expectEqual(
+            .powershell,
+            try detectShell(alloc, .{ .shell = "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\"" }),
+        );
+        try testing.expectEqual(
+            .powershell,
+            try detectShell(alloc, .{ .direct = &.{ "D:\\tools\\pwsh.exe", "-NoLogo" } }),
+        );
+    } else {
+        try testing.expect(try detectShell(alloc, .{ .shell = "pwsh" }) == null);
+    }
 }
 
 /// Set up the shell integration features environment variable.
@@ -613,6 +661,179 @@ test "bash: missing resources" {
     defer env.deinit();
 
     try testing.expect(try setupBash(alloc, .{ .shell = "bash" }, resources_dir, &env) == null);
+    try testing.expectEqual(0, env.count());
+}
+
+/// The integration script. It is passed to PowerShell inline, so it has
+/// to be ASCII: `-EncodedCommand` takes UTF-16LE, and the script is
+/// meant to be readable in any editor.
+const powershell_script = @embedFile("../shell-integration/powershell/ghostty.ps1");
+
+comptime {
+    @setEvalBranchQuota(powershell_script.len * 10 + 1000);
+    for (powershell_script) |c| std.debug.assert(c < 0x80);
+    // CreateProcessW takes a command line of at most 32767 characters.
+    // The script is base64 of UTF-16LE, two characters per byte, which
+    // is four for every three bytes.
+    std.debug.assert(powershell_script.len * 4 / 3 + 1024 < 32767);
+}
+
+/// Setup automatic shell integration for PowerShell (Windows only).
+///
+/// The script is passed as `-NoExit -EncodedCommand <base64>`, base64
+/// encoded UTF-16LE. Inline rather than a file on disk because Windows
+/// has no resources directory next to the executable and because the
+/// user's execution policy would stop a `.ps1` file from being loaded.
+/// `-NoExit` keeps the shell interactive after running it. Profiles load
+/// before `-EncodedCommand` runs, so the script wraps the prompt and the
+/// PSReadLine bindings the user's profile set up.
+///
+/// This returns a direct command (an argument vector), since the shell
+/// command form is split on whitespace on Windows.
+fn setupPowerShell(
+    alloc: Allocator,
+    command: config.Command,
+    env: *EnvMap,
+) !?config.Command {
+    _ = env;
+
+    if (comptime builtin.target.os.tag != .windows) {
+        log.warn("PowerShell shell integration is only supported on Windows", .{});
+        return null;
+    }
+
+    // Iterator that yields each argument in the original command line.
+    var iter = try command.argIterator(alloc);
+    defer iter.deinit();
+
+    const exe = iter.next() orelse return null;
+
+    // The result is allocated in the arena given to setup.
+    var args: std.ArrayList([:0]const u8) = try .initCapacity(alloc, 4);
+    defer args.deinit(alloc);
+    try args.append(alloc, try alloc.dupeSentinel(u8, exe, 0));
+
+    while (iter.next()) |arg| {
+        // Flags that only change startup and leave an interactive session.
+        if (std.ascii.eqlIgnoreCase("-NoLogo", arg) or
+            std.ascii.eqlIgnoreCase("-NoProfile", arg))
+        {
+            try args.append(alloc, try alloc.dupeSentinel(u8, arg, 0));
+            continue;
+        }
+
+        // Anything else (-Command, -File, ...) either runs something
+        // instead of an interactive shell or conflicts with our own
+        // arguments.
+        log.debug("powershell: skipping shell integration arg={s}", .{arg});
+        return null;
+    }
+
+    const utf16 = std.unicode.utf8ToUtf16LeAlloc(alloc, powershell_script) catch |err| {
+        log.warn("powershell: integration script is not valid UTF-8 err={}", .{err});
+        return null;
+    };
+    const bytes = std.mem.sliceAsBytes(utf16);
+    const encoder = std.base64.standard.Encoder;
+    const encoded = try alloc.allocSentinel(u8, encoder.calcSize(bytes.len), 0);
+    _ = encoder.encode(encoded, bytes);
+
+    try args.append(alloc, try alloc.dupeSentinel(u8, "-NoExit", 0));
+    try args.append(alloc, try alloc.dupeSentinel(u8, "-EncodedCommand", 0));
+    try args.append(alloc, encoded);
+
+    return .{ .direct = try args.toOwnedSlice(alloc) };
+}
+
+test "powershell" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var env = EnvMap.init(alloc);
+    defer env.deinit();
+
+    const command = (try setupPowerShell(alloc, .{ .shell = "powershell.exe" }, &env)).?;
+    try testing.expectEqual(0, env.count());
+
+    const args = command.direct;
+    try testing.expectEqual(4, args.len);
+    try testing.expectEqualStrings("powershell.exe", args[0]);
+    try testing.expectEqualStrings("-NoExit", args[1]);
+    try testing.expectEqualStrings("-EncodedCommand", args[2]);
+
+    // The command decodes back to the script as UTF-16LE.
+    const decoder = std.base64.standard.Decoder;
+    const byte_len = try decoder.calcSizeForSlice(args[3]);
+    try testing.expect(byte_len % 2 == 0);
+    const decoded = try testing.allocator.alloc(u16, byte_len / 2);
+    defer testing.allocator.free(decoded);
+    try decoder.decode(std.mem.sliceAsBytes(decoded), args[3]);
+
+    const utf8 = try std.unicode.utf16LeToUtf8Alloc(testing.allocator, decoded);
+    defer testing.allocator.free(utf8);
+    try testing.expectEqualStrings(powershell_script, utf8);
+}
+
+test "powershell: startup flags are kept" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var env = EnvMap.init(alloc);
+    defer env.deinit();
+
+    const command = (try setupPowerShell(alloc, .{ .shell = "pwsh.exe -NoLogo" }, &env)).?;
+    const args = command.direct;
+    try testing.expectEqual(5, args.len);
+    try testing.expectEqualStrings("pwsh.exe", args[0]);
+    try testing.expectEqualStrings("-NoLogo", args[1]);
+    try testing.expectEqualStrings("-NoExit", args[2]);
+    try testing.expectEqualStrings("-EncodedCommand", args[3]);
+}
+
+test "powershell: unsupported options" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const cmdlines = [_][:0]const u8{
+        "powershell.exe -Command exit",
+        "powershell.exe -File script.ps1",
+        "pwsh.exe -c exit",
+        "pwsh.exe -NoLogo -Command exit",
+    };
+
+    for (cmdlines) |cmdline| {
+        var env = EnvMap.init(alloc);
+        defer env.deinit();
+
+        try testing.expect(try setupPowerShell(alloc, .{ .shell = cmdline }, &env) == null);
+        try testing.expectEqual(0, env.count());
+    }
+}
+
+test "powershell: not injected off Windows" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var env = EnvMap.init(alloc);
+    defer env.deinit();
+
+    try testing.expect(try setupPowerShell(alloc, .{ .shell = "pwsh" }, &env) == null);
     try testing.expectEqual(0, env.count());
 }
 

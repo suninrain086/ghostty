@@ -236,6 +236,21 @@ D3D11 `GraphicsAPI` 实现、HLSL shader、自定义 shader 的 HLSL 输出、�
 
 PowerShell integration、cmd 下的 clink 兼容检查、WSL 启动配置示例、性能剖析（输入延迟、大量输出吞吐）、`install.ps1`/卸载脚本。
 
+**M6 状态：进行中。**
+
+- **PowerShell shell integration**（已实现，未提交，已在应用内实测）：
+  - `src/shell-integration/powershell/ghostty.ps1` 通过 `pwsh|powershell -NoExit -EncodedCommand <base64>` 内联注入。选内联而不是文件，是因为 Windows 上可执行文件旁边没有 resources 目录，而且用户的执行策略会拦截 `.ps1` 文件。
+  - 脚本包装用户的 `prompt`（发 OSC 133 `A/B/D` 和 OSC 7 工作目录）和 PSReadLine 的 Enter 绑定（发 `C`，命令开始）；用户原有的 `prompt` 和 Enter 绑定照常生效，命令输出和 `$Error` 不受影响。PSReadLine 的历史回调和 `$PS0` 都不适合做"命令开始"的钩子（前者连续重复命令时不触发且加载历史时对每条历史调用，后者在本机 Windows PowerShell 5.1 上不触发）。
+  - 核心：`shell_integration.zig` 新增 `powershell`，`setup` 的 resources 目录改为可选；`-Drenderer` 无关，`shell-integration = powershell` 可强制指定。带 `-Command`/`-File` 等参数的命令不注入。
+  - OSC 7：去掉核心里 Windows 的"未实现"限制，URI 路径 `/C:/Users/me` 转成原生路径 `C:\Users\me`（`CreateProcessW` 不接受前者）。宿主不用改。
+  - 验证：
+    - 单测：shell integration 115 项、OSC 7 相关 80 项、powershell 80 项、detectShell 77 项通过（跳过的都是非 Windows 平台的用例）。
+    - ConPTY 探针在真实控制台里跑核心实际拼出的命令行，逐字节核对：4 条命令 4 个 `C`、3 个 `D`，失败命令报 `D;3`，`cd` 后上报新目录，空行和多行输入不多发 `C`。
+    - 应用内（Windows PowerShell 5.1 + PSReadLine 2.0.0）：`cd C:\Windows` 后核心记录 `terminal pwd: C:\Windows`，标题随之更新；每条命令都有 `command took …` 和 `command_finished`；新建标签页和向右分屏都在 `C:\Windows` 启动。日志无错误和警告。
+  - 未验证：PowerShell 7（本机没有 pwsh）。
+  - 测试手段：搜狗输入法会把注入的 ASCII 变成汉字，Unicode SendInput 到不了宿主，所以用剪贴板加 `ctrl+shift+v` 粘贴命令（`%TEMP%\gsz\paste.ps1`）。
+- 其余未开始：cmd 下的 clink 兼容检查、WSL 启动配置示例、性能剖析、`install.ps1`/卸载脚本。
+
 合计约 15–17 周；M5 与 M2–M4 并行时约 12 周。
 
 ## 6. 测试与验证

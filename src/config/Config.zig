@@ -2962,6 +2962,9 @@ keybind: Keybinds = .{},
 ///
 ///   * `bash`, `elvish`, `fish`, `nushell`, `zsh` - Use this specific shell injection scheme.
 ///
+///   * `powershell` - Windows only. Not detected or injected on other
+///     platforms.
+///
 /// The default value is `detect`.
 @"shell-integration": ShellIntegration = .detect,
 
@@ -8974,6 +8977,7 @@ pub const ShellIntegration = enum {
     elvish,
     fish,
     nushell,
+    powershell,
     zsh,
 };
 

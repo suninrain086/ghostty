@@ -800,17 +800,13 @@ const Subprocess = struct {
                 .elvish => .elvish,
                 .fish => .fish,
                 .nushell => .nushell,
+                .powershell => .powershell,
                 .zsh => .zsh,
-            };
-
-            const dir = cfg.resources_dir orelse {
-                log.warn("no resources dir set, shell integration disabled", .{});
-                break :shell default_shell_command;
             };
 
             const integration = try shell_integration.setup(
                 alloc,
-                dir,
+                cfg.resources_dir,
                 default_shell_command,
                 &env,
                 force,

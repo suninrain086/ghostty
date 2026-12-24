@@ -1582,11 +1582,6 @@ pub const StreamHandler = struct {
             return;
         }
 
-        if (builtin.target.os.tag == .windows) {
-            log.warn("reportPwd unimplemented on windows", .{});
-            return;
-        }
-
         // Attempt to parse this file-style URI using options appropriate
         // for this OSC 7 context (e.g. kitty-shell-cwd expects the full,
         // unencoded path).
@@ -1641,12 +1636,24 @@ pub const StreamHandler = struct {
         defer arena_alloc.deinit();
         const path = try uri.path.toRawMaybeAlloc(stack_alloc.allocator());
 
-        log.debug("terminal pwd: {s}", .{path});
-        try self.terminal.setPwd(path);
+        // A file URI has the path "/C:/Users/me" for "C:\Users\me" on
+        // Windows. Everything that consumes the pwd here wants a native
+        // path: CreateProcessW rejects "/C:/..." as a working directory,
+        // and file access goes through the Win32 path parser.
+        const pwd: []const u8 = if (comptime builtin.target.os.tag == .windows) pwd: {
+            var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+            break :pwd osc7WindowsPath(path, &buf) orelse {
+                log.warn("OSC 7 path is not an absolute drive path on Windows: {s}", .{path});
+                return;
+            };
+        } else path;
+
+        log.debug("terminal pwd: {s}", .{pwd});
+        try self.terminal.setPwd(pwd);
 
         // Report it to the surface. If creating our write request fails
         // then we just ignore it.
-        if (apprt.surface.Message.WriteReq.init(self.alloc, path)) |req| {
+        if (apprt.surface.Message.WriteReq.init(self.alloc, pwd)) |req| {
             self.surfaceMessageWriter(.{ .pwd_change = req });
         } else |err| {
             log.warn("error notifying surface of pwd change err={}", .{err});
@@ -1654,7 +1661,7 @@ pub const StreamHandler = struct {
 
         // If we haven't seen a title, use our pwd as the title.
         if (!self.seen_title) {
-            try self.windowTitle(path);
+            try self.windowTitle(pwd);
             self.seen_title = false;
         }
     }
@@ -2007,6 +2014,24 @@ pub const StreamHandler = struct {
 /// `internal_os.hostname.isLocal`), and local hostnames are often not
 /// valid RFC 1123 hostnames: macOS allows names like "Foo's MacBook Pro",
 /// some systems use underscores, and some report a MAC address.
+/// Convert the path of a file URI to a native Windows path, written to
+/// `buf`: "/C:/Users/me" becomes "C:\Users\me". The path must already
+/// be percent-decoded. Returns null when it is not an absolute drive
+/// path ("/C:/...") or does not fit, which covers UNC paths
+/// ("/server/share"); those are not supported.
+fn osc7WindowsPath(path: []const u8, buf: []u8) ?[]const u8 {
+    if (path.len < 4 or path[0] != '/') return null;
+    if (!std.ascii.isAlphabetic(path[1]) or path[2] != ':' or path[3] != '/') return null;
+    if (path.len - 1 > buf.len) return null;
+
+    const native = buf[0 .. path.len - 1];
+    @memcpy(native, path[1..]);
+    for (native) |*c| {
+        if (c.* == '/') c.* = '\\';
+    }
+    return native;
+}
+
 fn osc7Host(
     uri: std.Uri,
     buffer: *[std.Io.net.HostName.max_len]u8,
@@ -2045,6 +2070,74 @@ test "osc7Host accepts hostnames that are not RFC 1123" {
         });
         var buf: [std.Io.net.HostName.max_len]u8 = undefined;
         try testing.expectEqualStrings(case.host, try osc7Host(uri, &buf));
+    }
+}
+
+test "osc7WindowsPath" {
+    const testing = std.testing;
+
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("C:\\", osc7WindowsPath("/C:/", &buf).?);
+    try testing.expectEqualStrings("C:\\Users\\me", osc7WindowsPath("/C:/Users/me", &buf).?);
+    try testing.expectEqualStrings("c:\\a\\b\\c", osc7WindowsPath("/c:/a/b/c", &buf).?);
+    try testing.expectEqualStrings(
+        "D:\\Program Files\\x",
+        osc7WindowsPath("/D:/Program Files/x", &buf).?,
+    );
+    // The result is written to the caller's buffer, which a later call
+    // reuses.
+    const first = osc7WindowsPath("/C:/x", &buf).?;
+    try testing.expectEqualStrings("C:\\x", first);
+    try testing.expectEqual(@intFromPtr(&buf), @intFromPtr(first.ptr));
+    try testing.expectEqualStrings("E:\\y", osc7WindowsPath("/E:/y", &buf).?);
+
+    // Not an absolute drive path.
+    for ([_][]const u8{
+        "",
+        "/",
+        "/C:",
+        "C:/Users",
+        "/CC:/x",
+        "/1:/x",
+        "/server/share",
+        "//server/share/C:/x",
+    }) |path| {
+        try testing.expect(osc7WindowsPath(path, &buf) == null);
+    }
+
+    // Does not fit.
+    var small: [3]u8 = undefined;
+    try testing.expect(osc7WindowsPath("/C:/Users", &small) == null);
+    try testing.expectEqualStrings("C:\\", osc7WindowsPath("/C:/", &small).?);
+}
+
+test "osc7WindowsPath: a file URI decodes to a native path" {
+    const testing = std.testing;
+
+    const Case = struct { url: []const u8, path: []const u8 };
+    const cases = [_]Case{
+        .{ .url = "file://localhost/C:/Users/me", .path = "C:\\Users\\me" },
+        .{ .url = "file://localhost/C:/", .path = "C:\\" },
+        .{ .url = "file://localhost/C:/Program%20Files", .path = "C:\\Program Files" },
+        .{ .url = "file://localhost/C:/Users/%E5%BC%A0%E4%B8%89", .path = "C:\\Users\\\u{5F20}\u{4E09}" },
+        // A Windows path can contain characters that are reserved in a
+        // URI; the shell escapes them.
+        .{ .url = "file://localhost/C:/a%23b%3Fc", .path = "C:\\a#b?c" },
+    };
+
+    for (cases) |case| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+
+        const uri = try internal_os.uri.parse(case.url, .{
+            .mac_address = true,
+            .raw_path = false,
+        });
+        // toRawMaybeAlloc only allocates when the path has escapes to
+        // decode, so the arena owns whatever it returns.
+        const path = try uri.path.toRawMaybeAlloc(arena.allocator());
+        var buf: [256]u8 = undefined;
+        try testing.expectEqualStrings(case.path, osc7WindowsPath(path, &buf).?);
     }
 }
 

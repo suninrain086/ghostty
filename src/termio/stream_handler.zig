@@ -1582,6 +1582,17 @@ pub const StreamHandler = struct {
             return;
         }
 
+        // OSC 9;9 (ConEmu, also sent by clink under cmd.exe) reports a
+        // native path such as "C:\\Windows" instead of a file URI. It
+        // arrives through the same action, so accept it on Windows.
+        if (comptime builtin.target.os.tag == .windows) {
+            var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+            if (windowsDrivePath(url, &buf)) |pwd| {
+                try self.setReportedPwd(pwd);
+                return;
+            }
+        }
+
         // Attempt to parse this file-style URI using options appropriate
         // for this OSC 7 context (e.g. kitty-shell-cwd expects the full,
         // unencoded path).
@@ -1648,6 +1659,10 @@ pub const StreamHandler = struct {
             };
         } else path;
 
+        try self.setReportedPwd(pwd);
+    }
+
+    fn setReportedPwd(self: *StreamHandler, pwd: []const u8) !void {
         log.debug("terminal pwd: {s}", .{pwd});
         try self.terminal.setPwd(pwd);
 
@@ -2030,6 +2045,55 @@ fn osc7WindowsPath(path: []const u8, buf: []u8) ?[]const u8 {
         if (c.* == '/') c.* = '\\';
     }
     return native;
+}
+
+/// Copy a native absolute Windows drive path ("C:\\x" or "C:/x",
+/// optionally wrapped in double quotes) to `buf` with backslash
+/// separators. Returns null for anything else, including URIs,
+/// relative paths, UNC paths and paths that do not fit.
+fn windowsDrivePath(value: []const u8, buf: []u8) ?[]const u8 {
+    var path = value;
+    if (path.len >= 2 and path[0] == '"' and path[path.len - 1] == '"')
+        path = path[1 .. path.len - 1];
+    if (path.len < 3 or !std.ascii.isAlphabetic(path[0]) or path[1] != ':') return null;
+    if (path[2] != '\\' and path[2] != '/') return null;
+    if (path.len > buf.len) return null;
+    for (path) |c| if (std.ascii.isControl(c)) return null;
+
+    const native = buf[0..path.len];
+    @memcpy(native, path);
+    for (native) |*c| {
+        if (c.* == '/') c.* = '\\';
+    }
+    return native;
+}
+
+test "windowsDrivePath" {
+    const testing = std.testing;
+    var buf: [64]u8 = undefined;
+
+    try testing.expectEqualStrings("C:\\", windowsDrivePath("C:\\", &buf).?);
+    try testing.expectEqualStrings("C:\\Windows", windowsDrivePath("C:\\Windows", &buf).?);
+    try testing.expectEqualStrings("d:\\a b\\c", windowsDrivePath("d:/a b/c", &buf).?);
+    try testing.expectEqualStrings("C:\\x", windowsDrivePath("\"C:\\x\"", &buf).?);
+
+    for ([_][]const u8{
+        "",
+        "C:",
+        "C:x",
+        "file:///C:/x",
+        "file://host/C:/x",
+        "kitty-shell-cwd://host/x",
+        "\\\\server\\share",
+        "/C:/x",
+        "1:\\x",
+        "C:\\a\x07b",
+    }) |value| {
+        try testing.expect(windowsDrivePath(value, &buf) == null);
+    }
+
+    var small: [4]u8 = undefined;
+    try testing.expect(windowsDrivePath("C:\\Users", &small) == null);
 }
 
 fn osc7Host(

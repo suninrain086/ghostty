@@ -234,11 +234,11 @@ D3D11 `GraphicsAPI` 实现、HLSL shader、自定义 shader 的 HLSL 输出、�
 
 ### M6 shell 集成与打磨（约 1.5 周）
 
-PowerShell integration、cmd 下的 clink 兼容检查、WSL 启动配置示例、性能剖析（输入延迟、大量输出吞吐）、`install.ps1`/卸载脚本。
+PowerShell integration（完成）、cmd 下的 clink 兼容检查（完成）、WSL 启动配置示例、性能剖析（输入延迟、大量输出吞吐）、`install.ps1`/卸载脚本。
 
 **M6 状态：进行中。**
 
-- **PowerShell shell integration**（已实现并提交。5.1 在应用内实测通过，当时用的是 Enter 绑定版脚本；改为 `PSConsoleHostReadLine` 后两种 PowerShell 都只做了 ConPTY 验证，应用内实测待补）：
+- **PowerShell shell integration**（已实现并提交，`PSConsoleHostReadLine` 版脚本在 5.1 和 7 上应用内实测通过）：
   - `src/shell-integration/powershell/ghostty.ps1` 通过 `pwsh|powershell -NoExit -EncodedCommand <base64>` 内联注入。选内联而不是文件，是因为 Windows 上可执行文件旁边没有 resources 目录，而且用户的执行策略会拦截 `.ps1` 文件。
   - 脚本包装用户的 `prompt`（发 OSC 133 `A/B/D` 和 OSC 7 工作目录）和 `PSConsoleHostReadLine`（PSReadLine 读取每行命令的函数，返回时发 `C`）；用户原有的 `prompt` 和 Enter 绑定照常生效，命令输出和 `$Error` 不受影响。曾试过替换 Enter 绑定来发 `C`：PSReadLine 2.4.5（PowerShell 7）的 `Get-PSReadLineKeyHandler` 不再返回自定义处理函数的脚本块，无法调用用户原来的 Enter 绑定，所以改为包装 `PSConsoleHostReadLine`，两个 PSReadLine 版本都适用。PSReadLine 的历史回调、`CommandValidationHandler`（只在 `ValidateAndAcceptLine` 里调用）和 `$PS0`（5.1 上不触发）也都试过，不适合。
   - 核心：`shell_integration.zig` 新增 `powershell`，`setup` 的 resources 目录改为可选；`-Drenderer` 无关，`shell-integration = powershell` 可强制指定。带 `-Command`/`-File` 等参数的命令不注入。
@@ -246,12 +246,16 @@ PowerShell integration、cmd 下的 clink 兼容检查、WSL 启动配置示例�
   - 验证：
     - 单测：shell integration 115 项、OSC 7 相关 80 项、powershell 80 项、detectShell 77 项通过（跳过的都是非 Windows 平台的用例）。
     - ConPTY 探针在真实控制台里跑核心实际拼出的命令行，逐字节核对：4 条命令 4 个 `C`、3 个 `D`，失败命令报 `D;3`，`cd` 后上报新目录，空行和多行输入不多发 `C`。
-    - 应用内（Windows PowerShell 5.1 + PSReadLine 2.0.0）：`cd C:\Windows` 后核心记录 `terminal pwd: C:\Windows`，标题随之更新；每条命令都有 `command took …` 和 `command_finished`；新建标签页和向右分屏都在 `C:\Windows` 启动。日志无错误和警告。
+    - 应用内（`PSConsoleHostReadLine` 版脚本，Windows PowerShell 5.1 + PSReadLine 2.0.0 和 PowerShell 7.7.1 + PSReadLine 2.4.5 各跑一遍）：`cd C:\Windows` 后核心记录 `terminal pwd: C:\Windows`，标题随之更新；每条命令都有 `command took …` 和 `command_finished`；新建标签页和向右分屏都在 `C:\Windows` 启动。日志无错误和警告。
   - PowerShell 7：用 `winget install Microsoft.PowerShell --scope user` 装 7.7.1（MSIX，`pwsh.exe` 是 WindowsApps 下的 0 字节应用执行别名）。发现 `src/os/path.zig` 的 `expand` 用 `openFile` 探测候选文件，对别名返回 `error.Unexpected`，导致核心选不到 `pwsh.exe`；Windows 上改用 `GetFileAttributesW` 探测（跟随重解析点，并排除目录）。
   - ConPTY 探针验证了 PowerShell 7.7.1（PSReadLine 2.4.5）和 5.1（2.0.0）：带自定义 Enter 绑定的 profile 下两者都是 4 条命令 4 个 `C`、3 个 `D`，失败命令 `D;3`，`cd` 后上报新目录，Ctrl+C 取消输入不误发 `C`，用户的 Enter 绑定照常触发。应用启动日志确认选了 `pwsh.exe` 并注入集成、收到 OSC 7。
-  - 未验证：按 `PSConsoleHostReadLine` 版脚本的应用内实测（5.1 和 7 都没跑：改脚本后机器自动锁屏了）。
   - 测试手段：搜狗输入法会把注入的 ASCII 变成汉字，Unicode SendInput 到不了宿主，所以用剪贴板加 `ctrl+shift+v` 粘贴命令（`%TEMP%\gsz\paste.ps1`）。
-- 其余未开始：cmd 下的 clink 兼容检查、WSL 启动配置示例、性能剖析、`install.ps1`/卸载脚本。
+- **cmd 下的 clink**（clink 1.9.38 便携版，`command = cmd.exe /k <clink>\clink.bat inject --quiet`）：
+  - 默认设置下补全、历史、提示符都正常。`terminal.shell_integration` 默认是 `auto`，只在识别出 Windows Terminal 时发集成序列；Ghostty 的 ConPTY 被识别为普通控制台，所以不发。cmd 本身没有自动注入，日志只有一条 "shell could not be detected" 警告，符合预期。
+  - 设 `terminal.shell_integration = on` 后 clink 发 OSC 133 `A/B/C/D` 和 OSC 9;9（ConEmu 的工作目录序列，值是 `C:\Windows` 这样的原生路径）。核心原来把 OSC 9;9 的值当 URI 解析，报 "OSC 7 scheme must be file or kitty-shell-cwd, got: C" 并丢弃。改为 Windows 上先接受原生盘符绝对路径（`C:\x`、`C:/x`，可带引号），再走 URI 解析（`stream_handler.zig` 的 `windowsDrivePath`，有单测）。
+  - 应用内实测：`cd C:\Windows` 后核心记录 `terminal pwd: C:\Windows`，每条命令有 `command took …`，日志无警告。未验证：clink 下新建分屏继承目录（测试脚本发的快捷键没生效，窗口失焦，未查明原因）。
+  - 用户要在 Ghostty 里得到 clink 的集成，需要自己设 `clink set terminal.shell_integration on`。
+- 其余未开始：WSL 启动配置示例、性能剖析、`install.ps1`/卸载脚本。
 
 合计约 15–17 周；M5 与 M2–M4 并行时约 12 周。
 

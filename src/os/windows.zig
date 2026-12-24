@@ -9,6 +9,10 @@ const windows = std.os.windows;
 // external functions.
 
 // Utility functions
+pub const INVALID_FILE_ATTRIBUTES = windows.INVALID_FILE_ATTRIBUTES;
+/// From the FILE_ATTRIBUTE_* flags, of which std only defines
+/// INVALID_FILE_ATTRIBUTES.
+pub const FILE_ATTRIBUTE_DIRECTORY: DWORD = 0x10;
 pub const GetCurrentProcessId = windows.GetCurrentProcessId;
 pub const GetLastError = windows.GetLastError;
 pub const unexpectedError = windows.unexpectedError;
@@ -333,6 +337,10 @@ pub const exp = struct {
             lpszFilePath: [*]u16,
             cchFilePath: DWORD,
             dwFlags: DWORD,
+        ) callconv(.winapi) DWORD;
+        /// https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfileattributesw
+        pub extern "kernel32" fn GetFileAttributesW(
+            lpFileName: LPCWSTR,
         ) callconv(.winapi) DWORD;
     };
     pub const ntdll = struct {

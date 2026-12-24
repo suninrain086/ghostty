@@ -35,7 +35,35 @@ pub fn expand(
         path_buf[path_len] = 0;
         const full_path = path_buf[0..path_len :0];
 
-        // Stat it
+        // Stat it. On Windows an executable in PATH can be an app
+        // execution alias: a zero-byte reparse point, such as the
+        // pwsh.exe an MSIX install of PowerShell puts in WindowsApps.
+        // Opening it fails, but CreateProcessW runs it, and its file
+        // attributes (which follow reparse points) tell it apart from a
+        // directory. So ask for those instead of opening the file.
+        if (comptime builtin.target.os.tag == .windows) {
+            const windows = @import("windows.zig");
+            const wide = try std.unicode.utf8ToUtf16LeAllocZ(alloc, full_path);
+            defer alloc.free(wide);
+            const attrs = windows.exp.kernel32.GetFileAttributesW(wide.ptr);
+            if (attrs != windows.INVALID_FILE_ATTRIBUTES) {
+                if (attrs & windows.FILE_ATTRIBUTE_DIRECTORY == 0) {
+                    return try alloc.dupe(u8, full_path);
+                }
+                continue;
+            }
+            switch (windows.GetLastError()) {
+                .FILE_NOT_FOUND, .PATH_NOT_FOUND => continue,
+                .ACCESS_DENIED => {
+                    // Accumulate this and return it later so we can try
+                    // other paths that we have access to.
+                    seen_eacces = true;
+                    continue;
+                },
+                else => return error.Unexpected,
+            }
+        }
+
         const f = std.Io.Dir.cwd().openFile(
             io,
             full_path,
